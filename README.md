@@ -40,16 +40,6 @@ iPhone / Safari has no Web MIDI and does not work.
 2. Chrome menu, **Install app** (or **Add to Home screen**). The app gets its own icon and also starts offline.
 3. Connect the device, open the app and allow MIDI access. In the Manager, tap **Connect** and allow "system exclusive" access.
 
-## Put it on GitHub Pages
-
-1. Create a repository, upload all files of this folder.
-2. Settings, Pages, "Deploy from a branch", branch `main`, folder `/ (root)`.
-3. After a minute the app is at `https://YOURNAME.github.io/REPOSITORY/`.
-4. When you change the app: raise the version number in `sw.js` (`xy-midi-pad-v11` to `v12`) so phones fetch the new files.
-
-Files: `index.html` (the whole app in one file), `sw.js` (offline support), `manifest.webmanifest` and `icons/` (installable app),
-`privacy.html` (privacy policy, put your e-mail address in place of `CONTACT_EMAIL`).
-
 ## License and credits
 
 GNU General Public License v3 or later, see `LICENSE`. The file transfer code is a JavaScript port of the protocol work in
