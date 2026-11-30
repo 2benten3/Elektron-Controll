@@ -1,0 +1,2083 @@
+<!doctype html>
+<!--
+  XY MIDI Pad - a touch pad for Elektron devices, with a small manager for samples, projects and sounds.
+  Copyright (C) 2026 the authors of this app.
+
+  This program is free software: you can redistribute it and/or modify it under the terms of the
+  GNU General Public License as published by the Free Software Foundation, either version 3 of the
+  License, or (at your option) any later version. It is distributed in the hope that it will be
+  useful, but WITHOUT ANY WARRANTY. See the file LICENSE.
+
+  The Elektron file transfer protocol (system exclusive messages) was worked out by Elektroid
+  (https://github.com/dagargo/elektroid, Copyright (C) David Garcia Goni, GPL-3.0). The code in
+  "Syntakt file transfer" is a port of that work to JavaScript.
+  Not made or approved by Elektron. "Elektron" and "Syntakt" belong to their owners.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e1c">
+<meta name="description" content="XY touchpad MIDI controller with effects and a live spectrogram to watch sidechain pumping, plus a manager to record, trim and send samples">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<title>XY MIDI Pad</title>
+
+<!-- PART 1: CSS = looks -->
+<style>
+  /* Look: deep ink-blue surfaces; the pad is lit by the colour of the effect you play,
+     the spectrogram uses the same hot ramp (ink > indigo > magenta > coral > amber > white). */
+  :root {
+    --bg:#0b0e1c; --panel:#131930; --panel2:#1c2444; --line:#2a3458;
+    --txt:#e9edfb; --dim:#8d98bf;
+    --accent:#ff5d8f; --on-accent:#1d0a14; --ok:#52e0b0; --bad:#ff8494;
+    --r:18px; --ease:cubic-bezier(.2,.8,.2,1);
+    --band0:#38d6ff; --band1:#ff5d8f; --band2:#ffc24d;
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; }
+  body {
+    background:var(--bg); color:var(--txt);
+    font-family:system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size:15px; line-height:1.35;
+    overflow:hidden; -webkit-user-select:none; user-select:none;
+    display:flex; flex-direction:column; height:100vh; height:100dvh;
+  }
+  input, select { -webkit-user-select:text; user-select:text; }
+  button { font:inherit; cursor:pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--txt); outline-offset:2px; }
+  svg.i { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  [hidden] { display:none !important; }
+
+  #app { flex:1; min-height:0; padding:max(10px, env(safe-area-inset-top)) 14px 10px; display:flex; flex-direction:column; gap:10px; }
+  #side { display:flex; flex-direction:column; gap:10px; min-height:0; }
+  #stage { flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; }
+
+  /* top bar */
+  #head { display:flex; align-items:center; gap:10px; min-height:40px; }
+  #status { flex:1; min-width:0; position:relative; padding-left:18px; font-size:14px; font-weight:500; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #status::before { content:''; position:absolute; left:0; top:50%; width:8px; height:8px; margin-top:-4px; border-radius:50%; background:var(--bad); box-shadow:0 0 0 3px #ff849422; }
+  #status.ok { color:var(--txt); }
+  #status.tap { color:var(--txt); cursor:pointer; text-decoration:underline; text-decoration-color:var(--line); text-underline-offset:3px; }
+  .hint.midihelp { color:var(--txt); background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:10px 12px; }
+  #status.ok::before { background:var(--ok); box-shadow:0 0 0 3px #52e0b025; }
+  .iconbtn {
+    min-width:40px; height:40px; padding:0 12px; border-radius:13px; border:1px solid var(--line);
+    background:var(--panel); color:var(--txt); font-size:14px; font-weight:600;
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  }
+  .iconbtn.on { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+
+  /* preset selection: one dropdown, the dot is the colour of the preset */
+  #presetrow { display:flex; gap:8px; align-items:center; }
+  .presetsel { position:relative; flex:1; min-width:0; display:block; }
+  .presetsel::before { content:''; position:absolute; left:15px; top:50%; width:10px; height:10px; margin-top:-5px; border-radius:50%; background:var(--c); box-shadow:0 0 10px var(--c); pointer-events:none; }
+  .presetsel select {
+    width:100%; height:44px; padding:0 42px 0 36px; border-radius:14px; border:1px solid var(--line); background:var(--panel);
+    color:var(--txt); font-size:16px; font-weight:600; -webkit-appearance:none; appearance:none; cursor:pointer;
+  }
+  .presetsel .chev { position:absolute; right:13px; top:50%; margin-top:-10px; color:var(--dim); pointer-events:none; }
+  #presetrow .tgl { flex:none; height:44px; }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  @media (max-width:400px) {
+    .presetsel select { font-size:15px; padding:0 32px 0 30px; }
+    .presetsel::before { left:12px; }
+    .presetsel .chev { right:9px; }
+    #presetrow .tgl { padding:0 11px; }
+  }
+
+  /* spectrogram: where the sample pads used to be */
+  #spec { border-radius:var(--r); overflow:hidden; background:#070913; border:1px solid var(--line); }
+  #specwrap { position:relative; height:clamp(96px, 22vh, 196px); height:clamp(96px, 22dvh, 196px); }
+  #specv, #pump { display:block; width:100%; height:100%; }
+  #specax { position:absolute; inset:0; pointer-events:none; }
+  .fq { position:absolute; left:0; right:0; height:0; border-top:1px solid #ffffff14; }
+  .fq span { position:absolute; left:6px; top:-7px; font-size:10px; line-height:14px; color:#ffffffa0; font-variant-numeric:tabular-nums; text-shadow:0 0 3px #000, 0 0 6px #000; }
+  #speccontrols { position:absolute; top:6px; right:6px; display:flex; gap:6px; }
+  .mini {
+    height:26px; min-width:26px; padding:0 9px; border-radius:8px; border:1px solid #ffffff2a;
+    background:#0a0d1bcc; color:var(--txt); font-size:11px; font-weight:600;
+    display:inline-flex; align-items:center; justify-content:center;
+  }
+  .mini svg.i { width:13px; height:13px; }
+  .mini.on { background:var(--txt); color:var(--bg); border-color:var(--txt); }
+  .minigroup { display:flex; }
+  .minigroup .mini:first-child { border-radius:8px 0 0 8px; }
+  .minigroup .mini:last-child { border-radius:0 8px 8px 0; margin-left:-1px; }
+  #specover { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:8px; background:#070913ee; text-align:center; }
+  #spec.live #specover { display:none; }
+  #spec:not(.live) #speccontrols, #spec:not(.live) #spechint, #spec:not(.live) #specax { display:none; }
+  .listen {
+    height:42px; padding:0 20px; border-radius:21px; border:0; background:var(--accent); color:var(--on-accent);
+    font-size:15px; font-weight:700; display:inline-flex; align-items:center; gap:8px;
+  }
+  .listen:disabled { opacity:.6; }
+  #specmsg { font-size:12px; color:var(--dim); max-width:92%; }
+  #specmsg.bad { color:var(--bad); }
+  #spechint { position:absolute; left:50%; bottom:8px; transform:translateX(-50%); max-width:92%; padding:5px 12px; border-radius:14px; background:#0a0d1bdd; border:1px solid #ffffff22; font-size:12px; color:var(--txt); text-align:center; pointer-events:none; }
+  #pumpwrap { position:relative; height:46px; border-top:1px solid var(--line); background:#0a0d1b; }
+  #pumpkey { position:absolute; left:8px; top:4px; display:flex; gap:12px; font-size:11px; font-weight:600; color:var(--dim); pointer-events:none; }
+  #pumpkey span::before { content:''; display:inline-block; width:9px; height:3px; margin-right:5px; border-radius:2px; vertical-align:middle; background:var(--k); }
+
+  /* touch pad */
+  #xy {
+    position:relative; flex:1; min-height:120px; border-radius:24px; overflow:hidden; touch-action:none;
+    border:1px solid var(--line);
+    background-color:var(--panel);
+    background-image:radial-gradient(circle, #ffffff16 1px, transparent 1.6px);
+    background-size:24px 24px; background-position:12px 12px;
+    transition:border-color .15s; container-type:size;
+  }
+  #xy.down { border-color:var(--c); }
+  #xy::before { content:''; position:absolute; left:var(--px, 50%); top:var(--py, 50%); width:130%; aspect-ratio:1; transform:translate(-50%, -50%); background:radial-gradient(circle, var(--c), transparent 62%); opacity:.2; pointer-events:none; transition:opacity .2s; }
+  #xy.down::before { opacity:.34; }
+  #xy::after { content:''; position:absolute; inset:0; pointer-events:none;
+    background:linear-gradient(#ffffff12, #ffffff12) center/1px 100% no-repeat, linear-gradient(#ffffff12, #ffffff12) center/100% 1px no-repeat; }
+  #dot {
+    position:absolute; left:50%; top:50%; width:68px; height:68px; margin:-34px 0 0 -34px; z-index:1;
+    border-radius:50%; pointer-events:none;
+    background:radial-gradient(circle at 34% 28%, #ffffffb0, transparent 46%), var(--c);
+    box-shadow:0 8px 22px #0009, 0 0 34px -2px var(--c);
+  }
+  #dot::after { content:''; position:absolute; inset:-12px; border-radius:50%; border:2px solid var(--c); opacity:.35; transition:inset .18s var(--ease), opacity .18s; }
+  #xy.down #dot::after { inset:-24px; opacity:.55; }
+  #xy:not(.down) #dot { transition:left .18s ease-out, top .18s ease-out; }
+  .ax { position:absolute; z-index:1; display:flex; justify-content:space-between; font-size:12px; font-weight:600; color:#ffffff88; pointer-events:none; }
+  .ax b { color:#ffffffc8; font-weight:600; }
+  #axx { left:44px; right:18px; bottom:11px; }
+  #axy { top:18px; bottom:40px; left:11px; writing-mode:vertical-rl; transform:rotate(180deg); }
+  @container (max-height:200px) { #axy b { display:none; } }
+  #readout { text-align:center; min-height:22px; font-size:15px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tgl {
+    flex:1; justify-content:center; height:40px; padding:0 14px; border-radius:19px; border:1px solid var(--line); background:var(--panel);
+    color:var(--dim); font-size:14px; font-weight:600; display:inline-flex; align-items:center; gap:6px;
+    transition:background .15s, color .15s;
+  }
+  .tgl svg.i { width:17px; height:17px; }
+  .tgl.on { background:var(--c); border-color:var(--c); color:#0b0e1c; }
+  #route { display:none; font-size:11px; color:var(--dim); min-height:14px; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  @media (min-height:760px) and (orientation:portrait) { #route { display:block; } }
+
+  /* wide screens and phones in landscape: pad on the left, controls and spectrogram on the right */
+  @media (orientation:landscape) and (min-width:700px) {
+    #app { flex-direction:row-reverse; padding:8px 12px; gap:12px; }
+    #side { width:min(48vw, 420px); flex-shrink:0; overflow-y:auto; gap:8px; }
+  }
+  @media (orientation:landscape) and (min-width:700px) and (min-height:700px) {
+    #route { display:block; }
+    #side { overflow:visible; }
+    #spec { flex:1; min-height:200px; display:flex; flex-direction:column; }
+    #specwrap { flex:1; height:auto; min-height:120px; }
+    #specv { position:absolute; inset:0; }
+  }
+  @media (orientation:landscape) and (max-height:600px) {
+    .presetsel select, #presetrow .tgl { height:36px; }
+    #specwrap { height:clamp(64px, 24vh, 120px); height:clamp(64px, 24dvh, 120px); }
+    #pumpwrap { height:38px; }
+    #tabbar { padding-top:2px !important; }
+    .tabbtn { height:42px !important; flex-direction:row !important; gap:8px !important; }
+  }
+
+  /* short phones in portrait: tighter, so the pad keeps its size */
+  @media (orientation:portrait) and (max-height:700px) {
+    #app { gap:8px; padding-top:max(6px, env(safe-area-inset-top)); }
+    #side { gap:8px; }
+    #head { min-height:34px; }
+    .iconbtn { height:34px; }
+    .presetsel select, #presetrow .tgl { height:38px; }
+    #specwrap { height:clamp(80px, 18vh, 136px); height:clamp(80px, 18dvh, 136px); }
+    #pumpwrap { height:38px; }
+    .tgl { height:36px; }
+    .tabbtn { height:46px; }
+    .tabbtn .pill { height:24px; }
+  }
+
+  /* bottom navigation */
+  #tabbar { display:flex; justify-content:center; gap:8px; padding:6px 14px calc(8px + env(safe-area-inset-bottom)); background:var(--bg); border-top:1px solid var(--line); }
+  .tabbtn { flex:1; max-width:240px; height:54px; border:0; background:none; color:var(--dim); font-size:12px; font-weight:600; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; }
+  .tabbtn .pill { width:56px; height:28px; border-radius:14px; display:grid; place-items:center; transition:background .15s; }
+  .tabbtn.on { color:var(--txt); }
+  .tabbtn.on .pill { background:var(--panel2); color:var(--accent); }
+
+  /* settings sheet */
+  #settings { position:fixed; inset:0; background:#03050ecc; display:none; z-index:10; align-items:flex-end; justify-content:center; }
+  #settings.open { display:flex; }
+  .sheet {
+    width:100%; max-width:680px; max-height:94vh; max-height:94dvh; overflow-y:auto; background:var(--bg);
+    border:1px solid var(--line); border-bottom:0; border-radius:24px 24px 0 0; padding:0 16px 56px;
+    -webkit-user-select:text; user-select:text; animation:sheetup .24s var(--ease);
+  }
+  @keyframes sheetup { from { transform:translateY(28px); opacity:0; } }
+  .sheet-head { display:flex; justify-content:space-between; align-items:center; position:sticky; top:0; background:var(--bg); padding:16px 0 10px; z-index:1; }
+  .sheet h2 { margin:0; font-size:22px; font-weight:700; }
+  .sheet h3, #mgr h3 { margin:26px 0 4px; font-size:17px; font-weight:700; color:var(--txt); }
+  .hint { font-size:13px; color:var(--dim); margin:2px 0 8px; line-height:1.45; }
+  .card {
+    background:var(--panel); border:1px solid var(--line); box-shadow:inset 3px 0 0 var(--c, transparent);
+    border-radius:var(--r); padding:14px; margin:10px 0; display:flex; flex-direction:column; gap:10px;
+  }
+  .f { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; }
+  .f > label { min-width:0; max-width:100%; }
+  label { font-size:12px; font-weight:500; color:var(--dim); display:flex; flex-direction:column; gap:4px; }
+  input, select {
+    background:var(--panel2); color:var(--txt); border:1px solid var(--line); border-radius:11px;
+    padding:9px 10px; font:inherit; font-size:15px; max-width:100%;
+  }
+  input[type=number] { width:80px; }
+  .btn { background:var(--panel2); color:var(--txt); border:1px solid var(--line); border-radius:12px; padding:10px 14px; font-size:14px; font-weight:600; }
+  .btn.learning, .btn.on { background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
+  .btn.danger { background:transparent; border-color:#ff849460; color:var(--bad); }
+  .btn:disabled { opacity:.35; }
+
+  /* manager (record, trim, samples, backup) */
+  #mgr { flex:1; min-height:0; overflow-y:auto; padding:max(12px, env(safe-area-inset-top)) 14px 16px; -webkit-user-select:text; user-select:text; }
+  #mtabs { display:flex; gap:4px; padding:4px; margin:10px 0; background:var(--panel); border:1px solid var(--line); border-radius:15px; }
+  #mtabs .btn { flex:1; background:transparent; border:0; color:var(--dim); border-radius:11px; }
+  #mtabs .btn.on { background:var(--panel2); color:var(--txt); box-shadow:inset 0 0 0 1px var(--line); }
+  .seg { display:flex; gap:8px; margin:8px 0; }
+  .seg .btn { flex:1; }
+  .btn.big { padding:15px 10px; font-size:16px; font-weight:700; }
+  .mmsg { min-height:20px; font-size:14px; color:var(--ok); margin:6px 0; word-break:break-word; }
+  .mmsg.bad { color:var(--bad); }
+  .row.conn { padding:2px 0 8px; border-bottom:0; }
+  .row.conn i { color:var(--dim); font-style:normal; font-size:12px; margin-left:4px; }
+  #wave { display:block; width:100%; height:130px; background:#080a15; border-radius:12px; touch-action:none; }
+  .bar { height:8px; background:var(--panel2); border-radius:4px; overflow:hidden; margin:6px 0; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); border-radius:4px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .row > span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .rbtns { display:flex; gap:6px; flex-shrink:0; }
+  .rbtns .btn { padding:8px 11px; font-size:13px; }
+  #mprog { position:fixed; inset:0; background:#03050eda; display:none; z-index:20; align-items:center; justify-content:center; padding:20px; }
+  #mprog.open { display:flex; }
+  #mprog .box { width:100%; max-width:340px; background:var(--panel); border:1px solid var(--line); border-radius:20px; padding:18px; display:flex; flex-direction:column; gap:10px; }
+
+  /* recorder */
+  .recbox { display:flex; align-items:center; gap:16px; padding:14px; margin:8px 0; background:var(--panel); border:1px solid var(--line); border-radius:var(--r); }
+  .recbtn {
+    --lvl:0; flex:none; width:76px; height:76px; border-radius:50%; border:0; background:#ff3d5e; color:#fff;
+    display:grid; place-items:center; box-shadow:0 0 0 calc(4px + var(--lvl) * 16px) #ff3d5e40;
+    transition:box-shadow .08s linear;
+  }
+  .recbtn i { width:26px; height:26px; border-radius:50%; background:#fff; transition:border-radius .15s, transform .15s; }
+  .recbtn.live i { border-radius:7px; transform:scale(.8); }
+  .recbtn:disabled { opacity:.5; }
+  .recmeta { flex:1; min-width:0; }
+  .recmeta b { display:block; font-size:16px; font-variant-numeric:tabular-nums; }
+  .recmeta .hint { margin:4px 0 0; }
+  .meter { height:8px; border-radius:4px; background:var(--panel2); overflow:hidden; margin-top:10px; }
+  .meter i { display:block; height:100%; width:0; background:linear-gradient(90deg, var(--band0), var(--band1)); border-radius:4px; }
+
+  @media (prefers-reduced-motion:reduce) {
+    *, *::before, *::after { animation:none !important; transition:none !important; }
+  }
+</style>
+</head>
+
+<!-- PART 2: HTML = building blocks -->
+<body>
+<div id="app">
+  <div id="side">
+    <header id="head">
+      <div id="status">Looking for device...</div>
+      <button class="iconbtn" id="gear" aria-label="Settings" title="Settings"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
+    </header>
+    <div id="presetrow">
+      <label class="presetsel"><span class="sr">Preset</span><select id="preset"></select><svg class="i chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></label>
+      <button class="tgl" id="hold" title="Keep the effect on after you let go"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Hold</button>
+    </div>
+
+    <section id="spec" aria-label="Spectrogram">
+      <div id="specwrap">
+        <canvas id="specv"></canvas>
+        <div id="specax"></div>
+        <div id="speccontrols">
+          <div class="minigroup" role="group" aria-label="Frequency range">
+            <button class="mini on" id="range-full" data-range="full">Full</button>
+            <button class="mini" id="range-bass" data-range="bass">Bass</button>
+          </div>
+          <button class="mini" id="specfreeze" aria-label="Freeze" title="Freeze the picture (or tap it)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>
+          <button class="mini" id="specstop" aria-label="Stop listening" title="Stop listening"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+        </div>
+        <div id="spechint" hidden></div>
+        <div id="specover">
+          <button class="listen" id="speclisten"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span id="speclabel">Listen</span></button>
+          <div id="specmsg">Shows the sound of the audio input. Nothing is played.</div>
+        </div>
+      </div>
+      <div id="pumpwrap">
+        <canvas id="pump"></canvas>
+        <div id="pumpkey"><span id="pk0" style="--k:var(--band0)">Low</span><span id="pk1" style="--k:var(--band1)">Mid</span><span id="pk2" style="--k:var(--band2)">High</span></div>
+      </div>
+    </section>
+  </div>
+
+  <div id="stage">
+    <div id="xy">
+      <div id="dot"></div>
+      <div class="ax" id="axx"></div>
+      <div class="ax" id="axy"></div>
+    </div>
+    <div id="readout"></div>
+    <div id="route"></div>
+  </div>
+</div>
+
+
+<section id="mgr" hidden>
+  <div id="mconn"></div>
+  <div id="mtabs"></div>
+  <div id="mbody"></div>
+</section>
+
+<nav id="tabbar">
+  <button class="tabbtn on" id="tab-pad"><span class="pill"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="14.5" cy="9.5" r="2.2"/></svg></span>Pad</button>
+  <button class="tabbtn" id="tab-mgr"><span class="pill"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h1.5M8.5 8v8M12.5 4v16M16.5 8v8M20 11v2"/></svg></span>Manager</button>
+</nav>
+
+<div id="mprog">
+  <div class="box">
+    <div id="mprogtext"></div>
+    <div class="bar"><i id="mprogbar"></i></div>
+    <button class="btn" id="mprogcancel" hidden>Cancel</button>
+  </div>
+</div>
+
+<div id="settings">
+  <div class="sheet">
+    <div class="sheet-head"><h2>Settings</h2><button class="iconbtn on" id="close">Done</button></div>
+    <div id="sbody"></div>
+  </div>
+</div>
+
+<!-- PART 3: JavaScript = logic -->
+<script>
+'use strict';
+
+// ---------- small helpers ----------
+const $ = id => document.getElementById(id);
+const clamp = (v, lo = 0, hi = 127) => Math.min(hi, Math.max(lo, Math.round(+v) || 0));
+const range = n => Array.from({ length: n }, (_, i) => i + 1);
+const pct   = v => Math.round(v / 127 * 100);
+const esc   = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+
+// ---------- devices (order = order of detection) ----------
+// The pad works on the FX track of the Syntakt: the analog FX block that the routed tracks run through.
+// It only uses filter type, cutoff, resonance, reverb send and pan of the FX track.
+// It never touches the overdrive, the volume, the delay, the reverb settings or anything on your tracks.
+// No delay on purpose: delay feedback can run away into an endless loop, a reverb always dies away.
+// Control numbers: Syntakt manual, appendix B.10 (FX track).
+// Fixed lists (filter type) are sent as the position in the list (0 = first), as the Syntakt does for its LFO WAVE
+// and MULT lists.
+const SYNTAKT_FX = {
+  cc: { cutoff:70, reso:71, type:72, pan:10, reverb:85 },
+  type: { lp4:0, lp2:1, bp:2, hp:3, notch:4, dnotch:5, lpnotch:6, off:7 },
+  lfoDepth: [[109, 61], [119, 63]],   // FX track LFO depth (+ fine part): an earlier version used the LFOs, they are switched off once
+};
+const DEVICE_LIST = [
+  { key:'digitakt2', name:'Digitakt II', match:['digitakt ii', 'digitakt 2'], fxch:0 },
+  { key:'digitone2', name:'Digitone II', match:['digitone ii', 'digitone 2'], fxch:0 },
+  { key:'syntakt',   name:'Syntakt', match:['syntakt'], fxch:13, fx:SYNTAKT_FX },
+  { key:'digitakt',  name:'Digitakt', match:['digitakt'], fxch:0 },
+  { key:'digitone',  name:'Digitone / Digitone Keys', match:['digitone'], fxch:0 },
+  { key:'rytm',      name:'Analog Rytm MKII', match:['rytm'], fxch:0 },
+  { key:'four',      name:'Analog Four MKII', match:['analog four'], fxch:0 },
+  { key:'samples',   name:'Model:Samples', match:['samples'], fxch:0 },
+  { key:'cycles',    name:'Model:Cycles', match:['cycles'], fxch:0 },
+  { key:'other',     name:'Other device', match:[], fxch:0 },
+];
+const DEV = Object.fromEntries(DEVICE_LIST.map(d => [d.key, d]));
+function detectDevice(portName) {
+  const n = (portName || '').toLowerCase();
+  const hit = DEVICE_LIST.find(d => d.match.some(m => n.includes(m)));
+  return hit ? hit.key : null;
+}
+const FILTER_NAME = { lp4:'Lowpass 24 dB', lp2:'Lowpass 12 dB', bp:'Bandpass', hp:'Highpass', notch:'Notch' };
+// What every control goes back to when you let go: filter open (and OFF, see restoreAll), reverb send 0
+// (the reverb that is already playing rings out), pan in the middle.
+const REST = { cutoff:127, reso:0, reverb:0, pan:64 };
+
+// ---------- presets ----------
+// filter = filter type while the finger is down (OFF again when you let go)
+// x / y = what the pad moves: links [control, from, to] (from = left / bottom, to = right / top)
+const PRESETS = [
+  { id:'hp', group:'Filter', name:'Highpass', color:'#38d6c8', filter:'hp',
+    x:{ label:'Cutoff', lo:'full bass', hi:'thin', links:[['cutoff', 18, 82]] },
+    y:{ label:'Resonance', lo:'0', hi:'max', links:[['reso', 0, 100]] } },
+  { id:'lp4', group:'Filter', name:'Lowpass 24 dB', color:'#3aa0ff', filter:'lp4',
+    x:{ label:'Cutoff', lo:'dark', hi:'open', links:[['cutoff', 28, 127]] },
+    y:{ label:'Resonance', lo:'0', hi:'max', links:[['reso', 0, 90]] } },
+  { id:'lp2', group:'Filter', name:'Lowpass 12 dB', color:'#2ee0a8', filter:'lp2',
+    x:{ label:'Cutoff', lo:'dark', hi:'open', links:[['cutoff', 24, 120]] },
+    y:{ label:'Resonance', lo:'0', hi:'max', links:[['reso', 0, 120]] } },
+  { id:'bp', group:'Filter', name:'Bandpass', color:'#ffc24d', filter:'bp',
+    x:{ label:'Frequency', lo:'low', hi:'high', links:[['cutoff', 30, 118]] },
+    y:{ label:'Resonance', lo:'0', hi:'max', links:[['reso', 0, 110]] } },
+  { id:'notch', group:'Filter', name:'Notch', color:'#f5d142', filter:'notch',
+    x:{ label:'Frequency', lo:'low', hi:'high', links:[['cutoff', 30, 118]] },
+    y:{ label:'Resonance', lo:'0', hi:'max', links:[['reso', 0, 110]] } },
+
+  { id:'hp-reverb', group:'Filter + Reverb', name:'Highpass + Reverb', color:'#2fc4c0', filter:'hp',
+    x:{ label:'Cutoff', lo:'full bass', hi:'thin', links:[['cutoff', 18, 82]] },
+    y:{ label:'Reverb', lo:'0', hi:'max', links:[['reverb', 0, 110]] } },
+  { id:'lp-reverb', group:'Filter + Reverb', name:'Lowpass + Reverb', color:'#6f8bff', filter:'lp4',
+    x:{ label:'Cutoff', lo:'dark', hi:'open', links:[['cutoff', 28, 127]] },
+    y:{ label:'Reverb', lo:'0', hi:'max', links:[['reverb', 0, 110]] } },
+  { id:'bp-reverb', group:'Filter + Reverb', name:'Bandpass + Reverb', color:'#b86bff', filter:'bp',
+    x:{ label:'Frequency', lo:'low', hi:'high', links:[['cutoff', 30, 118]] },
+    y:{ label:'Reverb', lo:'0', hi:'max', links:[['reverb', 0, 110]] } },
+
+  { id:'reverb-pan', group:'Reverb', name:'Reverb + Pan', color:'#ff8fd0',
+    x:{ label:'Pan', lo:'left', hi:'right', links:[['pan', 24, 104]] },
+    y:{ label:'Reverb', lo:'0', hi:'max', links:[['reverb', 0, 110]] } },
+
+  // Build-up: hold the pad and it builds over time (the bass goes, the reverb swells). Let go = drop.
+  { id:'build', group:'Build', name:'Build-up', color:'#ff2e63', kind:'build', filter:'hp',
+    x:{ label:'Intensity', lo:'soft', hi:'full', links:[] },
+    y:{ label:'Build', lo:'start', hi:'peak', links:[] } },
+];
+const PRESET_BY_ID = Object.fromEntries(PRESETS.map(p => [p.id, p]));
+const preset = () => PRESET_BY_ID[state.preset];
+const isBuild = () => preset().kind === 'build';
+
+// ---------- save / load settings ----------
+const KEY = 'elektron-pad-v9';                                          // new number = older pad settings are not used any more
+const OLD_KEYS = ['elektron-pad-v8', 'elektron-pad-v7', 'elektron-pad-v6', 'elektron-pad-v5'];  // from there only the general settings are taken over
+function defaults() {
+  return {
+    device:'syntakt', autoDevice:true, fxChannel:DEV.syntakt.fxch,
+    preset:'hp', hold:false, build:{ seconds:8 },
+    audioDevice:'', spec:{ range:'full' },
+  };
+}
+function sanitize(s) {
+  if (!DEV[s.device]) s.device = 'syntakt';
+  s.autoDevice = s.autoDevice !== false;
+  s.fxChannel = clamp(s.fxChannel, 0, 16);
+  if (!PRESET_BY_ID[s.preset]) s.preset = 'hp';
+  s.hold = !!s.hold;
+  s.build = { seconds: clamp(s.build && s.build.seconds, 2, 32) };
+  s.audioDevice = typeof s.audioDevice === 'string' ? s.audioDevice.slice(0, 300) : '';
+  s.spec = { range: s.spec && s.spec.range === 'bass' ? 'bass' : 'full' };
+  return s;
+}
+function load() {
+  const d = defaults();
+  try {
+    let raw = localStorage.getItem(KEY), old = false;
+    for (const k of OLD_KEYS) if (!raw) { raw = localStorage.getItem(k); old = !!raw; }
+    if (!raw) return d;
+    const s = JSON.parse(raw);
+    for (const k of ['device', 'autoDevice', 'fxChannel', 'hold', 'audioDevice']) if (k in s) d[k] = s[k];
+    if (s.spec && typeof s.spec === 'object') d.spec = s.spec;
+    if (s.build && typeof s.build === 'object') d.build = s.build;
+    else if (s.drop && typeof s.drop === 'object') d.build = { seconds: s.drop.seconds };
+    if (!old && 'preset' in s) d.preset = s.preset;
+  } catch (e) { /* storage blocked or broken: carry on with the defaults */ }
+  return sanitize(d);
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+
+let state = load();
+let access = null;    // access to MIDI
+let midiOut = null;   // selected output (your device)
+let portId = null;
+
+// ---------- sending MIDI ----------
+function send(bytes) { if (midiOut) { try { midiOut.send(bytes); } catch (e) {} } }
+const fxDev = () => DEV[state.device].fx || null;
+const padReady = () => !!(midiOut && fxDev() && state.fxChannel > 0);
+// Only values that changed are sent. The memory is cleared at every new touch, so a touch always starts clean.
+const lastCc = new Map();
+function ccRaw(num, v, force) {
+  v = clamp(v);
+  if (!force && lastCc.get(num) === v) return;
+  lastCc.set(num, v);
+  send([0xB0 + state.fxChannel - 1, num, v]);
+}
+const ctl = (name, v, force) => ccRaw(fxDev().cc[name], v, force);
+// controls the current touch has changed, so exactly those go back when you let go
+const touchedCtl = new Set();
+function setCtl(name, v, force) { touchedCtl.add(name); ctl(name, v, force); }
+
+// all pad values for a position (x, y = 0..1): { control: value }
+function padValues(p, x, y) {
+  const out = {};
+  const axis = (a, v) => { for (const [c, from, to] of a.links) out[c] = Math.round(from + (to - from) * v); };
+  axis(p.x, clamp01(x)); axis(p.y, clamp01(y));
+  return out;
+}
+// Build-up: how far it has come (p = 0..1) and how strong it gets (k = 0..1)
+function buildValues(p, k) {
+  const s = Math.min(1, p * k);
+  return {
+    cutoff: Math.round(18 + 64 * s),                    // the bass goes
+    reso: Math.round(75 * s),                           // the filter starts to sing
+    reverb: Math.round(110 * Math.min(1, p * 1.4 * (0.5 + 0.5 * k))),   // the reverb swells
+  };
+}
+// first contact of a touch: values first, then the filter type (so the filter never jumps through a wrong setting)
+function startTouch(v) {
+  if (!padReady()) return;
+  lastCc.clear();
+  const P = fxDev(), p = preset();
+  for (const name in v) setCtl(name, v[name], true);
+  if (p.filter) setCtl('type', P.type[p.filter], true);
+}
+function sendValues(v) {
+  if (!padReady()) return;
+  for (const name in v) setCtl(name, v[name]);
+}
+// everything this touch changed goes back: filter OFF first (so it never sits open on a wrong type), then the rest
+function restoreAll() {
+  if (!padReady()) { touchedCtl.clear(); return; }
+  if (touchedCtl.has('type')) ctl('type', fxDev().type.off, true);
+  for (const name of touchedCtl) if (name in REST) ctl(name, REST[name], true);
+  touchedCtl.clear();
+}
+// once per connection: switch off the FX track LFOs an earlier version of the app used
+function cleanUp() {
+  if (!padReady()) return;
+  for (const [msb, lsb] of fxDev().lfoDepth) { ccRaw(msb, 64, true); ccRaw(lsb, 0, true); }
+  lastCc.clear();
+}
+
+// ---------- finding the device ----------
+// Why MIDI does not work ('' = it works). The status line then becomes tappable: it asks again or opens the help.
+let midiErr = '';
+const MIDI_HELP = {
+  file: 'The app was opened as a file. Android only allows MIDI on secure web pages: open the https:// web address of the app in Chrome.',
+  browser: 'This browser has no MIDI. On Android use Chrome. On an iPhone no browser can use MIDI (Apple does not allow it).',
+  ask: 'Chrome did not get your OK for MIDI. Tap the status line at the top and choose Allow when Chrome asks.',
+  blocked: 'Chrome has blocked MIDI for this page. Tap the icon left of the web address > Permissions > MIDI devices > Allow. Then reload the page.',
+};
+async function initMidi() {
+  if (!window.isSecureContext) { midiFail('file', 'Opened as a file - tap for help'); return; }
+  if (!navigator.requestMIDIAccess) { midiFail('browser', 'No MIDI in this browser - tap for help'); return; }
+  try {
+    access = await navigator.requestMIDIAccess();
+    midiErr = '';
+    access.onstatechange = refreshPorts;
+    refreshPorts();
+  } catch (err) {
+    let state = '';
+    try { state = (await navigator.permissions.query({ name:'midi' })).state; } catch (e) {}
+    if (state === 'denied') midiFail('blocked', 'MIDI is blocked - tap for help');
+    else midiFail('ask', 'MIDI not allowed - tap to ask again');
+  }
+}
+function midiFail(kind, text) { midiErr = kind; setStatus(text, false); $('status').classList.add('tap'); }
+$('status').addEventListener('click', () => {
+  if (access) return;
+  if (midiErr === 'ask') initMidi();                   // a tap is a user action, so Chrome shows its question again
+  else if (midiErr) { renderSettings(); $('settings').classList.add('open'); }
+});
+function setStatus(text, ok) { $('status').textContent = text; $('status').className = ok ? 'ok' : ''; }
+function refreshPorts() {
+  const outs = [...access.outputs.values()];
+  const before = midiOut;
+  if (!outs.find(o => o.id === portId)) {
+    const guess = outs.find(o => /elektron|syntakt|digit|model|analog|tonverk|octatrack/i.test(o.name));
+    portId = (guess || outs[0] || {}).id || null;
+  }
+  midiOut = portId ? access.outputs.get(portId) : null;
+  autoDetect();
+  if (midiOut && midiOut !== before && !touched) cleanUp();
+  setStatus(midiOut ? midiOut.name + ' connected' : 'No device - connect it via USB', !!midiOut);
+  renderPreset();
+  if ($('settings').classList.contains('open')) renderSettings();
+}
+function autoDetect() {
+  if (!midiOut || !state.autoDevice) return;
+  const k = detectDevice(midiOut.name);
+  if (k && k !== state.device) applyDevice(k);
+}
+function applyDevice(key) {
+  state.device = key;
+  state.fxChannel = DEV[key].fxch;
+  save(); renderPreset();
+}
+
+// ---------- preset selection ----------
+const presetSel = $('preset');
+{
+  const groups = [...new Set(PRESETS.map(p => p.group))];
+  presetSel.innerHTML = groups.map(g => '<optgroup label="' + esc(g) + '">' +
+    PRESETS.filter(p => p.group === g).map(p => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('') + '</optgroup>').join('');
+}
+presetSel.addEventListener('change', () => setPreset(presetSel.value));
+function routeText() {
+  const p = preset();
+  if (!fxDev()) return 'Pad: ' + DEV[state.device].name + ' is not supported yet';
+  const parts = [], uses = c => p.kind === 'build' ? c === 'reverb' : [p.x, p.y].some(a => a.links.some(l => l[0] === c));
+  if (p.filter) parts.push(FILTER_NAME[p.filter]);
+  if (uses('reverb')) parts.push('Reverb');
+  if (uses('pan')) parts.push('Pan');
+  return 'FX track   ·   ' + parts.join(' + ');
+}
+function renderPreset() {
+  const p = preset();
+  presetSel.value = p.id;
+  $('app').style.setProperty('--c', p.color);
+  $('xy').style.setProperty('--c', p.color);
+  $('route').textContent = routeText();
+  const lab = q => '<span>' + esc(q.lo) + '</span><b>' + esc(q.label) + '</b><span>' + esc(q.hi) + '</span>';
+  $('axx').innerHTML = lab(p.x);
+  $('axy').innerHTML = lab(p.y);
+  if (!touched) readout.textContent = idleText();
+}
+function setPreset(id) {
+  if (!PRESET_BY_ID[id]) return;
+  if (id !== state.preset && touched) resetPad();
+  state.preset = id;
+  save(); renderPreset(); wantBuild();
+}
+
+// ---------- touch pad ----------
+const xy = $('xy'), dot = $('dot'), readout = $('readout');
+let touched = false, fresh = false;
+const clamp01 = v => Math.min(1, Math.max(0, v));
+// place the puck (and the glow behind it); both numbers are percent from the left / from the top
+function moveDot(left, top) {
+  dot.style.left = left + '%'; dot.style.top = top + '%';
+  xy.style.setProperty('--px', left + '%'); xy.style.setProperty('--py', top + '%');
+}
+const base = { x:0.5, y:0.5 };   // where your finger is (0-1)
+let buildP = 0, buildTimer = null, buildLast = 0;   // Build-up: how far it has come (0-1)
+const idleText = () => state.hold ? 'Hold is on: the effect stays on after you let go' : 'Let go = effect off';
+
+function problem() {
+  if (!midiOut) return 'No device connected - plug it in via USB';
+  if (!fxDev()) return 'The pad works with the Syntakt for now';
+  if (!(state.fxChannel > 0)) return 'FX channel missing: Settings';
+  return '';
+}
+// "Cutoff 40%" for one axis
+const axisText = (a, v) => a.label + ' ' + Math.round(v * 100) + '%';
+function apply(v) {
+  if (fresh) { fresh = false; startTouch(v); } else sendValues(v);
+  touched = true;
+}
+function applyPos() {
+  const p = preset();
+  moveDot(base.x * 100, (1 - base.y) * 100);
+  const v = padValues(p, base.x, base.y);
+  readout.textContent = problem() || (axisText(p.x, base.x) + '   ·   ' + axisText(p.y, base.y));
+  apply(v);
+}
+// Build-up: while the finger is down it grows over time; left/right = how strong it gets
+function applyBuild() {
+  const v = buildValues(buildP, 0.35 + 0.65 * base.x);
+  moveDot(base.x * 100, (1 - buildP) * 100);
+  readout.textContent = problem() || ('Build ' + Math.round(buildP * 100) + '%   ·   let go = drop');
+  apply(v);
+}
+function buildStep(dtMs) { buildP = Math.min(1, buildP + dtMs / 1000 / state.build.seconds); applyBuild(); }
+function wantBuild() {
+  const need = isBuild() && xy.classList.contains('down');
+  if (need && !buildTimer) {
+    buildLast = Date.now();
+    buildTimer = setInterval(() => { const n = Date.now(); buildStep(n - buildLast); buildLast = n; }, 50);
+  }
+  if (!need && buildTimer) { clearInterval(buildTimer); buildTimer = null; }
+}
+function xyMove(e) {
+  const r = xy.getBoundingClientRect();
+  base.x = clamp01((e.clientX - r.left) / r.width);
+  base.y = clamp01(1 - (e.clientY - r.top) / r.height);   // bottom = 0
+  if (isBuild()) applyBuild(); else applyPos();
+}
+// back to normal: filter off, reverb send off (the tail rings out), pan to the middle, dot to the middle
+function resetPad() {
+  restoreAll();
+  touched = false; fresh = false; buildP = 0;
+  base.x = 0.5; base.y = 0.5;
+  moveDot(50, 50);
+  readout.textContent = idleText();
+  wantBuild();
+}
+xy.addEventListener('pointerdown', e => {
+  try { xy.setPointerCapture(e.pointerId); } catch (_) {}
+  xy.classList.add('down');
+  if (!touched) fresh = true;                          // with Hold the effect is still on: just carry on from there
+  if (isBuild()) buildP = 0;
+  xyMove(e);
+  wantBuild();
+});
+xy.addEventListener('pointermove', e => { if (xy.classList.contains('down')) xyMove(e); });
+const xyRelease = () => {
+  if (!xy.classList.contains('down')) return;
+  xy.classList.remove('down');
+  const build = isBuild();
+  if (build || !state.hold) resetPad();                // Build-up always drops when you let go
+  if (build) { readout.textContent = 'Drop'; setTimeout(() => { if (!touched) readout.textContent = idleText(); }, 900); }
+  wantBuild();
+};
+xy.addEventListener('pointerup', xyRelease);
+xy.addEventListener('pointercancel', xyRelease);
+// leaving the app while the finger is down must not leave the effect on
+document.addEventListener('visibilitychange', () => { if (document.hidden) xyRelease(); });
+window.addEventListener('blur', xyRelease);
+
+// ---------- hold switch ----------
+function updateHold() { $('hold').classList.toggle('on', state.hold); }
+$('hold').onclick = () => {
+  state.hold = !state.hold;
+  if (!state.hold && touched && !xy.classList.contains('down')) resetPad();
+  updateHold(); save();
+  if (!touched) readout.textContent = idleText();
+};
+
+// ---------- settings ----------
+function renderSettings() {
+  const outs = access ? [...access.outputs.values()] : [];
+  const outOpts = outs.length
+    ? outs.map(o => '<option value="' + esc(o.id) + '"' + (o.id === portId ? ' selected' : '') + '>' + esc(o.name) + '</option>').join('')
+    : '<option value="">- no device found -</option>';
+  const devOpts = '<option value="auto"' + (state.autoDevice ? ' selected' : '') + '>Detect automatically</option>' +
+    DEVICE_LIST.map(d => '<option value="' + d.key + '"' + (!state.autoDevice && state.device === d.key ? ' selected' : '') + '>' + d.name + (d.fx ? '' : ' (no pad yet)') + '</option>').join('');
+
+  $('sbody').innerHTML =
+    (midiErr ? '<h3>MIDI</h3><p class="hint midihelp">' + MIDI_HELP[midiErr] + '</p>' : '') +
+    '<h3>Device</h3>' +
+    '<div class="f"><label>Connected to<select data-g="out">' + outOpts + '</select></label>' +
+    '<label>Device<select data-g="device">' + devOpts + '</select></label></div>' +
+
+    '<h3>Pad</h3>' +
+    '<p class="hint">The pad uses the filter, the reverb send and the pan of the FX track. While your finger is down the effect is on, when you let go it is off: filter OFF, reverb send 0 (the reverb rings out), pan in the middle.</p>' +
+    '<p class="hint">It never touches the overdrive, the volume, the delay, the reverb settings or your tracks. The effects work on the tracks that run through the FX block (on the Syntakt: FUNC + FX, lit = routed).</p>' +
+    '<div class="f"><label>FX channel<input type="number" data-g="fxch" min="0" max="16" value="' + state.fxChannel + '"></label>' +
+    '<label>Build-up time (seconds)<input type="number" data-g="buildsec" min="2" max="32" value="' + state.build.seconds + '"></label></div>' +
+    '<p class="hint">FX channel: on the Syntakt Settings > MIDI Config > Channels > FX CONTROL CH (13 is preset).</p>' +
+
+    '<h3>Audio input</h3>' +
+    '<p class="hint">The spectrogram and the recorder listen to this input. By default that is the microphone of the phone. If Android offers the Syntakt (or another USB audio device) as an input, choose it here to see its sound without a microphone. The list fills once you have tapped Listen or Record.</p>' +
+    '<div class="f"><label>Input<select data-g="adev"><option value="">Default</option>' +
+      audioIn.devices.map(d => '<option value="' + esc(d.id) + '"' + (state.audioDevice === d.id ? ' selected' : '') + '>' + esc(d.label) + '</option>').join('') + '</select></label>' +
+    '<button class="btn" data-act="adevs">Refresh list</button></div>' +
+
+    '<h3>Other</h3><button class="btn danger" data-act="reset">Reset everything</button>' +
+    '<h3>About</h3><div class="hint">Free software under the GNU GPL v3 or later. The source code is public in this app\'s GitHub repository. ' +
+    'The file transfer (Manager) uses the protocol that Elektroid by David Garcia Goni worked out (also GPL-3.0). ' +
+    'This app is not made or approved by Elektron. It is used at your own risk: back up your projects first.</div>';
+}
+
+const sbody = $('sbody');
+sbody.addEventListener('change', e => {
+  const t = e.target, g = t.dataset.g;
+  if (g === 'out')    { if (touched) resetPad(); portId = t.value || null; midiOut = portId ? access.outputs.get(portId) : null; autoDetect(); cleanUp(); setStatus(midiOut ? midiOut.name + ' connected' : 'No device', !!midiOut); renderPreset(); renderSettings(); }
+  if (g === 'device') { if (touched) resetPad(); if (t.value === 'auto') { state.autoDevice = true; save(); autoDetect(); } else { state.autoDevice = false; applyDevice(t.value); } renderSettings(); }
+  if (g === 'fxch')   { if (touched) resetPad(); state.fxChannel = clamp(t.value, 0, 16); t.value = state.fxChannel; save(); renderPreset(); }
+  if (g === 'buildsec') { state.build.seconds = clamp(t.value, 2, 32); t.value = state.build.seconds; save(); }
+  if (g === 'adev')   { state.audioDevice = t.value; save(); audioDeviceChanged(); }
+});
+sbody.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'adevs') audioListDevices().then(renderSettings);
+  if (act === 'reset' && confirm('Reset all settings?')) {
+    if (touched) resetPad();
+    state = defaults(); save();
+    renderPreset(); updateHold(); specRows(); specAxis(); renderSettings();
+    autoDetect();
+  }
+});
+
+$('gear').onclick  = () => { renderSettings(); $('settings').classList.add('open'); };
+$('close').onclick = () => { $('settings').classList.remove('open'); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('close').click(); });
+
+// =====================================================================
+// PART 3b: Syntakt file transfer (samples, projects, sounds)
+// The system exclusive protocol is the one that was reverse-engineered by Elektroid
+// (https://github.com/dagargo/elektroid, Copyright (C) David Garcia Goni, GPL-3.0).
+// This is a port to JavaScript, so this app is GPL-3.0 as well. Not made or approved by Elektron.
+// =====================================================================
+const ELK = {
+  HEADER: [0xF0, 0x00, 0x20, 0x3C, 0x10, 0x00],           // system exclusive start + Elektron manufacturer id
+  PING: 0x01, VERSION: 0x02, LIST: 0x53,
+  READ_OPEN: 0x54, READ_PART: 0x55, READ_CLOSE: 0x56,
+  WRITE_OPEN: 0x57, WRITE_PART: 0x58, WRITE_CLOSE: 0x59,
+  CLEAR: 0x5C,
+  BLOCK: 0x2000,                                          // bytes per data block
+  REST_MS: 50,                                            // short pause between messages (the device likes that)
+  TIMEOUT_MS: 5000, HANDSHAKE_MS: 1000, PERMISSION_MS: 20000,
+  SYNTAKT_ID: 30,
+  SAMPLE_RATE: 48000, MAX_SAMPLE_S: 5,                    // Syntakt: 64 samples, 48 kHz, mono, 16 bit, max 5 seconds each
+  SLOTS: { samples: 64, projects: 128, sounds: 256 },
+  PREFIX: { samples: '/samples', projects: '/projects', sounds: '/soundbanks' },
+};
+class ElkError extends Error {}
+
+const be32 = (a, p) => ((a[p] << 24) | (a[p + 1] << 16) | (a[p + 2] << 8) | a[p + 3]) >>> 0;
+const u32  = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+// join numbers, arrays and byte arrays into one byte array
+function elkBytes(...parts) {
+  let n = 0;
+  for (const p of parts) n += typeof p === 'number' ? 1 : p.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) { if (typeof p === 'number') out[o++] = p; else { out.set(p, o); o += p.length; } }
+  return out;
+}
+
+// text: the device uses Windows-1252
+const CP1252_HI = '\u20ac?\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152?\u017d??\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153?\u017e\u0178';
+function elkTextBytes(s) {
+  const out = [];
+  for (const ch of String(s)) {
+    const c = ch.codePointAt(0), hi = CP1252_HI.indexOf(ch);
+    out.push(c < 0x80 || (c >= 0xA0 && c <= 0xFF) ? c : (hi >= 0 && ch !== '?' ? 0x80 + hi : 0x3F));
+  }
+  return out;
+}
+function elkTextFrom(bytes) {
+  let s = '';
+  for (const b of bytes) s += b >= 0x80 && b < 0xA0 ? CP1252_HI[b - 0x80] : String.fromCharCode(b);
+  return s;
+}
+const elkStr = s => elkBytes(elkTextBytes(s), 0);                 // zero-terminated text
+function elkCStr(a, start) {
+  let e = start;
+  while (e < a.length && a[e] !== 0) e++;
+  return elkTextFrom(a.subarray(start, e));
+}
+
+// 7-bit packing: system exclusive data may only contain bytes below 0x80. Each group of 7 bytes
+// is sent as 8 bytes: first the 7 high bits, then the 7 low parts.
+function elkEncode7(src) {
+  const n = src.length, out = new Uint8Array(n + Math.ceil(n / 7));
+  for (let i = 0, j = 0; j < n; i += 8, j += 7) {
+    let accum = 0;
+    for (let k = 0; k < 7; k++) {
+      accum = accum << 1;
+      if (j + k < n) {
+        if (src[j + k] & 0x80) accum |= 1;
+        out[i + k + 1] = src[j + k] & 0x7f;
+      }
+    }
+    out[i] = accum;
+  }
+  return out;
+}
+function elkDecode7(src) {
+  const n = src.length, out = new Uint8Array(n - Math.ceil(n / 8));
+  for (let i = 0, j = 0; i < n; i += 8, j += 7) {
+    let shift = 0x40;
+    for (let k = 0; k < 7 && i + k + 1 < n; k++) {
+      out[j + k] = src[i + k + 1] | ((src[i] & shift) ? 0x80 : 0);
+      shift >>= 1;
+    }
+  }
+  return out;
+}
+// check sum: the usual CRC-32, but the device starts with 0xffffffff in the zlib convention
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0; }
+  return t;
+})();
+function crc32z(crc, bytes) {                                      // same as zlib crc32(crc, bytes)
+  let c = (crc ^ 0xFFFFFFFF) >>> 0;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+const elkCrc = bytes => crc32z(0xFFFFFFFF, bytes);
+
+// message = 2 bytes counter, 2 bytes (the device repeats the counter there), 1 byte type, payload
+function elkMsg(type, payload) {
+  const p = payload || [], m = new Uint8Array(5 + p.length);
+  m[4] = type; m.set(p, 5);
+  return m;
+}
+function elkSysex(msg) {
+  const enc = elkEncode7(msg), out = new Uint8Array(ELK.HEADER.length + enc.length + 1);
+  out.set(ELK.HEADER, 0); out.set(enc, ELK.HEADER.length); out[out.length - 1] = 0xF7;
+  return out;
+}
+function elkUnsysex(raw) {                                         // -> message, or null if it is not for us
+  if (raw.length < 12) return null;
+  for (let i = 0; i < ELK.HEADER.length; i++) if (raw[i] !== ELK.HEADER[i]) return null;
+  const body = raw.subarray(ELK.HEADER.length, raw.length - 1);
+  return body.length ? elkDecode7(body) : null;
+}
+
+// ----- the connection -----
+class ElkLink {
+  constructor(output, input) {
+    this.out = output; this.input = input;
+    this.seq = 0; this.waiter = null; this.buf = null; this.chain = Promise.resolve();
+    this.frames = 0;                                               // complete system exclusive messages heard (from anybody)
+    this.onmsg = ev => this.feed(ev.data);
+    input.addEventListener('midimessage', this.onmsg);             // (addEventListener does not open the port by itself)
+  }
+  // the ports must be open before the first message, or the answer can get lost
+  async ready() {
+    for (const port of [this.input, this.out]) {
+      try { if (port && port.open) await Promise.race([port.open(), new Promise(r => setTimeout(r, 2000))]); } catch (e) {}
+    }
+  }
+  close() { try { if (this.input.removeEventListener) this.input.removeEventListener('midimessage', this.onmsg); } catch (e) {} }
+  // bytes come in pieces or as a whole: collect everything between F0 and F7
+  feed(d) {
+    if (!d || !d.length) return;
+    for (let i = 0; i < d.length; i++) {
+      const b = d[i];
+      if (b >= 0xF8) continue;                                     // clock etc. can come in between
+      if (b === 0xF0) { this.buf = [0xF0]; continue; }
+      if (!this.buf) continue;
+      if (b === 0xF7) {
+        this.buf.push(b);
+        this.frames++;
+        const msg = elkUnsysex(Uint8Array.from(this.buf));
+        this.buf = null;
+        if (msg && this.waiter) this.waiter(msg);
+        continue;
+      }
+      if (b & 0x80) { this.buf = null; continue; }                 // some other message: forget the half one
+      this.buf.push(b);
+    }
+  }
+  sleep(ms) { return ms > 0 ? new Promise(r => setTimeout(r, ms)) : Promise.resolve(); }
+  rest() { return this.sleep(ELK.REST_MS); }
+  // one request, one answer (one at a time)
+  request(type, payload, timeoutMs) {
+    const run = () => new Promise((resolve, reject) => {
+      const seq = this.seq;
+      this.seq = (this.seq + 1) & 0xFFFF;
+      const msg = elkMsg(type, payload);
+      msg[0] = seq >> 8; msg[1] = seq & 255;
+      const timer = setTimeout(() => { this.waiter = null; reject(new ElkError('No answer from the device (timeout)')); }, timeoutMs || ELK.TIMEOUT_MS);
+      this.waiter = rx => {
+        if (rx.length < 6 || ((rx[2] << 8) | rx[3]) !== seq) return;   // an old answer: keep waiting
+        clearTimeout(timer); this.waiter = null;
+        if (rx[4] !== (type | 0x80)) reject(new ElkError('Unexpected answer from the device'));
+        else resolve(rx);
+      };
+      try { this.out.send(elkSysex(msg)); }
+      catch (e) { clearTimeout(timer); this.waiter = null; reject(new ElkError('Could not send: ' + (e && e.message ? e.message : e))); }
+    });
+    const p = this.chain.then(run);
+    this.chain = p.catch(() => {});
+    return p;
+  }
+  fail(rx, what) { return new ElkError(what + ' (' + (elkCStr(rx, 6) || 'the device said no') + ')'); }
+
+  async handshake(tries) {
+    let rx, err = null;
+    for (let i = 0; i < (tries || 1); i++) {                       // the very first message after opening a port can get lost
+      this.seq = 0;
+      try { rx = await this.request(ELK.PING, [], ELK.HANDSHAKE_MS); err = null; break; }
+      catch (e) { err = e; await this.rest(); }
+    }
+    if (err) throw err;
+    const id = rx[5], name = rx.length > 7 + rx[6] ? elkCStr(rx, 7 + rx[6]) : '';
+    await this.rest();
+    rx = await this.request(ELK.VERSION, []);
+    return { id, name, version: rx.length > 10 ? elkCStr(rx, 10) : '' };
+  }
+
+  // all slots of a kind ('samples', 'projects', 'sounds'): [{ id, name, size, used }]
+  async list(kind) {
+    const max = ELK.SLOTS[kind];
+    const rx = await this.request(ELK.LIST, elkBytes(elkStr(ELK.PREFIX[kind] + '/'), u32(0), u32(0), 1));
+    if (!rx[5]) throw this.fail(rx, 'Cannot read the list of ' + kind);
+    const slots = [];
+    for (let i = 1; i <= max; i++) slots.push({ id: i, name: '', size: 0, used: false });
+    let pos = 18;
+    while (pos < rx.length) {
+      let e = pos;
+      while (e < rx.length && rx[e] !== 0) e++;
+      if (e >= rx.length) break;
+      const name = elkTextFrom(rx.subarray(pos, e));
+      pos = e + 1;
+      const hasChildren = rx[pos++];
+      const type = rx[pos++];
+      if (type === 1) { pos += 4; continue; }                      // a folder, not a slot
+      if (type !== 2 || pos + 12 > rx.length) break;
+      const id = be32(rx, pos), size = be32(rx, pos + 4);
+      pos += 12;                                                   // id (4), size (4), operations (2), valid data (1), metadata (1)
+      if (!hasChildren && id >= 1 && id <= max) slots[id - 1] = { id, name, size, used: true };
+    }
+    return slots;
+  }
+
+  // read one slot: returns the bytes (or null if cancelled)
+  async read(kind, id, opts) {
+    opts = opts || {};
+    const path = ELK.PREFIX[kind] + '/' + id;
+    let rx = await this.request(ELK.READ_OPEN, elkBytes(elkStr(path), u32(ELK.BLOCK), kind === 'samples' ? 0 : 1));
+    if (!rx[5]) throw this.fail(rx, 'Cannot read ' + path);
+    const jid = be32(rx, 6), chunks = [];
+    let total = 0, seq = 0, last = 0, error = null, cancelled = false;
+    await this.rest();
+    try {
+      while (!last) {
+        if (opts.cancelled && opts.cancelled()) { cancelled = true; break; }
+        rx = await this.request(ELK.READ_PART, elkBytes(u32(jid), u32(seq)));
+        if (!rx[5]) throw this.fail(rx, 'Reading ' + path + ' failed');
+        last = rx[18];
+        const size = be32(rx, 23);
+        if (size) {
+          if (rx.length < 27 + size) throw new ElkError('The data block is shorter than announced');
+          chunks.push(rx.slice(27, 27 + size));
+          total += size;
+          if (opts.progress) opts.progress(Math.min(1, be32(rx, 14) / 1000));
+        }
+        seq++;
+        await this.rest();
+      }
+    } catch (e) { error = e; }
+    try { await this.request(ELK.READ_CLOSE, u32(jid)); } catch (e) { if (!error) error = e; }
+    if (error) throw error;
+    if (cancelled) return null;
+    if (opts.progress) opts.progress(1);
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const c of chunks) { out.set(c, o); o += c.length; }
+    return out;
+  }
+
+  // write one slot from a list of byte arrays (they are sent one after the other)
+  async write(kind, id, parts, opts) {
+    opts = opts || {};
+    const path = ELK.PREFIX[kind] + '/' + id;
+    let full = 0;
+    for (const p of parts) full += p.length;
+    let rx = await this.request(ELK.WRITE_OPEN, elkBytes(u32(full), elkStr(path)));
+    if (!rx[5]) throw this.fail(rx, 'Cannot write ' + path);
+    const jid = be32(rx, 6);
+    await this.rest();
+    let seq = 0, sent = 0, error = null;
+    try {
+      for (const part of parts) {
+        for (let off = 0; off < part.length;) {
+          const len = Math.min(ELK.BLOCK, part.length - off), block = part.subarray(off, off + len);
+          rx = await this.request(ELK.WRITE_PART, elkBytes(u32(jid), u32(seq), u32(elkCrc(block)), u32(len), block));
+          if (!rx[5]) throw this.fail(rx, 'The device refused a data block');
+          seq++; off += len; sent += len;
+          if (opts.progress) opts.progress(sent / full);
+          await this.rest();
+        }
+      }
+    } catch (e) { error = e; }
+    // close the job (also after an error, so the device is not left waiting)
+    try {
+      rx = await this.request(ELK.WRITE_CLOSE, elkBytes(u32(jid), u32(full)));
+      if (!error && !rx[5]) error = this.fail(rx, 'The device did not accept the data');
+      if (!error && be32(rx, 10) !== full) error = new ElkError('The device received ' + be32(rx, 10) + ' bytes instead of ' + full);
+    } catch (e) { if (!error) error = e; }
+    if (error) throw error;
+  }
+
+  async clear(kind, id) {
+    const rx = await this.request(ELK.CLEAR, elkStr(ELK.PREFIX[kind] + '/' + id));
+    if (!rx[5]) throw this.fail(rx, 'Cannot clear slot ' + id);
+  }
+}
+
+// ----- sample slot file: header, name, 16 bit mono samples (big endian), check sum -----
+// Same layout Elektroid writes for the Syntakt (header 31 bytes, slot header 64 bytes, footer 12 bytes).
+const ELK_HDR = 31, ELK_SLOT_HDR = 64, ELK_FOOTER = 12;
+function elkBuildSample(slot, name, pcm) {                         // pcm = Int16Array -> { body, footer }
+  const frames = Math.min(pcm.length, ELK.SAMPLE_RATE * ELK.MAX_SAMPLE_S);
+  const payload = ELK_SLOT_HDR + frames * 2;
+  const body = new Uint8Array(ELK_HDR + payload), dv = new DataView(body.buffer);
+  dv.setUint32(0, 0xac11d303);
+  body[4] = 2;                                                     // header version
+  dv.setUint16(5, 8);                                              // family: Syntakt
+  dv.setUint16(7, 13);                                             // device: Syntakt
+  dv.setUint32(9, 0x30303832);                                     // OS version field (same value Elektroid sends)
+  dv.setUint32(13, 8);                                             // file type: sample
+  dv.setUint32(17, 0xffffffff);                                    // file version
+  dv.setInt32(21, slot);
+  dv.setUint32(25, payload);
+  body[29] = 0;                                                    // not compressed
+  body[30] = ELK_FOOTER;
+  dv.setUint32(ELK_HDR, 0x53414d50);                               // "SAMP"
+  dv.setUint32(ELK_HDR + 8, frames);
+  body.set(elkTextBytes(name).slice(0, 16), ELK_HDR + 12);
+  for (let i = 0; i < frames; i++) dv.setInt16(ELK_HDR + ELK_SLOT_HDR + i * 2, pcm[i]);
+  const footer = new Uint8Array(ELK_FOOTER), fv = new DataView(footer.buffer);
+  fv.setUint32(0, elkCrc(body.subarray(ELK_HDR)));
+  fv.setUint32(4, ELK_FOOTER);
+  fv.setUint32(8, 0xaaa1daaa);
+  return { body, footer };
+}
+function elkParseSample(bytes) {                                   // -> { name, pcm: Int16Array } (throws if it is damaged)
+  if (bytes.length < ELK_HDR + ELK_SLOT_HDR + ELK_FOOTER) throw new ElkError('The sample data is too short');
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.length), end = bytes.length - ELK_FOOTER;
+  if (dv.getUint32(ELK_HDR) !== 0x53414d50) throw new ElkError('This is not sample data');
+  if (dv.getUint32(end) !== crc32z(0xFFFFFFFF, bytes.subarray(ELK_HDR, end))) throw new ElkError('The sample data is damaged (check sum)');
+  const frames = (end - ELK_HDR - ELK_SLOT_HDR) >> 1, pcm = new Int16Array(frames);
+  for (let i = 0; i < frames; i++) pcm[i] = dv.getInt16(ELK_HDR + ELK_SLOT_HDR + i * 2);
+  return { name: elkCStr(bytes, ELK_HDR + 12).slice(0, 16), pcm };
+}
+
+// ----- backup file of one project or sound: our own small wrapper around the raw data of the device -----
+const BK_MAGIC = [0x58, 0x59, 0x50, 0x41, 0x44, 0x42, 0x4b, 0x31];   // "XYPADBK1"
+function bkPack(kind, id, name, payload) {
+  const nb = elkTextBytes(name).slice(0, 32);
+  return elkBytes(BK_MAGIC, kind === 'projects' ? 1 : 2, [id >> 8, id & 255], nb.length, nb, payload);
+}
+function bkUnpack(bytes) {                                         // -> { kind, id, name, payload } or null
+  if (bytes.length < 13) return null;
+  for (let i = 0; i < 8; i++) if (bytes[i] !== BK_MAGIC[i]) return null;
+  const kind = bytes[8] === 1 ? 'projects' : bytes[8] === 2 ? 'sounds' : null, nl = bytes[11];
+  if (!kind || bytes.length < 12 + nl + 1) return null;
+  return { kind, id: (bytes[9] << 8) | bytes[10], name: elkTextFrom(bytes.subarray(12, 12 + nl)), payload: bytes.slice(12 + nl) };
+}
+
+// =====================================================================
+// PART 3c: audio tools (pure functions: easy to test)
+// =====================================================================
+const SMP_RATE = ELK.SAMPLE_RATE, SMP_MAX = SMP_RATE * ELK.MAX_SAMPLE_S;
+function f32ToI16(f) {
+  const o = new Int16Array(f.length);
+  for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); o[i] = Math.round(v < 0 ? v * 32768 : v * 32767); }
+  return o;
+}
+function i16ToF32(s) {
+  const o = new Float32Array(s.length);
+  for (let i = 0; i < s.length; i++) o[i] = s[i] < 0 ? s[i] / 32768 : s[i] / 32767;
+  return o;
+}
+function resampleLinear(f, from, to) {                              // fallback when the browser has no OfflineAudioContext
+  if (from === to) return f;
+  const n = Math.max(1, Math.round(f.length * to / from)), o = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = i * from / to, a = Math.floor(p), t = p - a;
+    o[i] = f[Math.min(a, f.length - 1)] * (1 - t) + f[Math.min(a + 1, f.length - 1)] * t;
+  }
+  return o;
+}
+async function resampleTo48k(f, rate) {
+  if (rate === SMP_RATE) return f;
+  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!OAC) return resampleLinear(f, rate, SMP_RATE);
+  const oac = new OAC(1, Math.max(1, Math.ceil(f.length * SMP_RATE / rate)), SMP_RATE);
+  const buf = oac.createBuffer(1, f.length, rate);
+  buf.copyToChannel(f, 0);
+  const src = oac.createBufferSource();
+  src.buffer = buf; src.connect(oac.destination); src.start();
+  return (await oac.startRendering()).getChannelData(0).slice();
+}
+function wavEncode(pcm, rate) {                                     // 16 bit mono WAV file
+  const n = pcm.length, out = new Uint8Array(44 + n * 2), dv = new DataView(out.buffer);
+  const tag = (o, s) => { for (let i = 0; i < 4; i++) out[o + i] = s.charCodeAt(i); };
+  tag(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); tag(8, 'WAVE'); tag(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  tag(36, 'data'); dv.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, pcm[i], true);
+  return out;
+}
+function zipStore(files, when) {                                    // files: [{ name (plain ASCII), data }] -> zip without compression
+  const d = when || new Date();
+  const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = Uint8Array.from(f.name, c => c.charCodeAt(0) & 0x7f), crc = crc32z(0, f.data);
+    const lh = new Uint8Array(30), lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(10, time, true); lv.setUint16(12, date, true);
+    lv.setUint32(14, crc, true); lv.setUint32(18, f.data.length, true); lv.setUint32(22, f.data.length, true); lv.setUint16(26, name.length, true);
+    const ch = new Uint8Array(46), cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(12, time, true); cv.setUint16(14, date, true);
+    cv.setUint32(16, crc, true); cv.setUint32(20, f.data.length, true); cv.setUint32(24, f.data.length, true); cv.setUint16(28, name.length, true);
+    cv.setUint32(42, offset, true);
+    parts.push(lh, name, f.data); central.push(ch, name);
+    offset += 30 + name.length + f.data.length;
+  }
+  let cdSize = 0;
+  for (const c of central) cdSize += c.length;
+  const end = new Uint8Array(22), ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+  ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+  return elkBytes(...parts, ...central, end);
+}
+function peaksOf(f, cols) {                                         // lowest and highest value per screen column
+  const out = new Float32Array(cols * 2), per = f.length / cols;
+  for (let c = 0; c < cols; c++) {
+    const a = Math.floor(c * per), b = Math.max(a + 1, Math.floor((c + 1) * per));
+    let mn = 1, mx = -1;
+    for (let i = a; i < b && i < f.length; i++) { const v = f[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+    if (mn > mx) { mn = 0; mx = 0; }
+    out[c * 2] = mn; out[c * 2 + 1] = mx;
+  }
+  return out;
+}
+const slotName = s => String(s).replace(/[^\x20-\x7e\xa0-\xff]/g, '').trim().slice(0, 16);   // what fits into a slot name
+const fileSafe = s => (String(s).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'sample').slice(0, 40);
+const pad3 = n => String(n).padStart(3, '0');
+const secText = n => (n / SMP_RATE).toFixed(2);
+// move one trim handle: the part between the handles stays between 10 ms and the 5 seconds the Syntakt can keep
+function moveHandle(sel, which, x, n) {
+  const gap = Math.min(Math.round(SMP_RATE * 0.01), n);
+  x = Math.round(Math.max(0, Math.min(n, x)));
+  let { a, b } = sel;
+  if (which === 'a') a = Math.max(0, b - SMP_MAX, Math.min(x, b - gap));
+  else b = Math.min(n, a + SMP_MAX, Math.max(x, a + gap));
+  return { a, b };
+}
+
+// =====================================================================
+// PART 3d: Audio input and spectrogram
+// One audio input is shared by the spectrogram and the recorder. It is opened from a tap (the browser
+// wants that), and closed again as soon as nobody needs it (the microphone light goes off).
+// =====================================================================
+const audioIn = {
+  ctx:null, stream:null, src:null, analyser:null, live:false, opening:null,
+  users:new Set(), error:'', devices:[], worklet:null,
+};
+const delay = ms => new Promise(r => setTimeout(r, ms));
+const audioClass = () => window.AudioContext || window.webkitAudioContext;
+function audioErrorText(e) {
+  const n = (e && e.name) || '';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'The audio input is blocked. Tap the lock icon next to the address, allow the microphone, then try again.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No audio input found. Plug in the audio device, or choose another input in Settings.';
+  if (n === 'NotReadableError' || n === 'AbortError') return 'The audio input is busy. Close other apps that use the microphone, then try again.';
+  return 'The audio input did not start' + (e && e.message ? ': ' + e.message : '.');
+}
+async function audioListDevices() {
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    audioIn.devices = all.filter(d => d.kind === 'audioinput').map((d, i) => ({ id:d.deviceId, label:d.label || ('Input ' + (i + 1)) }));
+  } catch (e) { /* not important */ }
+}
+function audioRelease() {
+  try { if (audioIn.src) audioIn.src.disconnect(); } catch (e) {}
+  try { if (audioIn.analyser) audioIn.analyser.disconnect(); } catch (e) {}
+  if (audioIn.stream) audioIn.stream.getTracks().forEach(t => { t.onended = null; try { t.stop(); } catch (e) {} });
+  const ctx = audioIn.ctx;
+  if (ctx && ctx.close) { try { const p = ctx.close(); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+  audioIn.ctx = audioIn.stream = audioIn.src = audioIn.analyser = audioIn.worklet = null;
+  audioIn.live = false;
+}
+// open the input (or join it when it is open already). Returns true when audio is flowing.
+async function audioOpen() {
+  audioIn.error = '';
+  const md = navigator.mediaDevices, AC = audioClass();
+  if (!md || !md.getUserMedia || !AC) { audioIn.error = 'This browser cannot use the audio input here (it needs a secure https page).'; return false; }
+  let ctx;
+  try { ctx = new AC(); } catch (e) { audioIn.error = 'Audio could not start in this browser.'; return false; }
+  audioIn.ctx = ctx;
+  try { const p = ctx.resume && ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {}   // while the tap is still fresh
+  const want = { echoCancellation:false, noiseSuppression:false, autoGainControl:false };
+  if (state.audioDevice) want.deviceId = { exact:state.audioDevice };
+  let stream = null, err = null;
+  try { stream = await md.getUserMedia({ audio:want }); } catch (e) { err = e; }
+  if (!stream && state.audioDevice && err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
+    delete want.deviceId;                                   // the saved input is gone: use the default one
+    try { stream = await md.getUserMedia({ audio:want }); err = null; state.audioDevice = ''; save(); } catch (e) { err = e; }
+  }
+  if (!stream) { audioIn.error = audioErrorText(err); audioRelease(); return false; }
+  audioIn.stream = stream;
+  if (ctx.state !== 'running') {
+    try { await Promise.race([ctx.resume(), delay(2500)]); } catch (e) {}
+    if (ctx.state !== 'running') { audioIn.error = 'The browser did not start the audio. Tap again.'; audioRelease(); return false; }
+  }
+  audioIn.src = ctx.createMediaStreamSource(stream);
+  const an = ctx.createAnalyser();
+  an.fftSize = SPEC.FFT; an.smoothingTimeConstant = 0.15;
+  audioIn.src.connect(an);
+  audioIn.analyser = an;
+  stream.getAudioTracks().forEach(t => { t.onended = audioLost; });
+  audioIn.live = true;
+  audioListDevices();
+  return true;
+}
+async function audioStart(user) {
+  audioIn.users.add(user);
+  if (!audioIn.live) {
+    if (!audioIn.opening) audioIn.opening = audioOpen().then(ok => { audioIn.opening = null; return ok; });
+    const ok = await audioIn.opening;
+    if (!ok) { audioIn.users.delete(user); return false; }
+  }
+  if (!audioIn.users.has(user)) {                           // stopped while it was opening
+    if (!audioIn.users.size) audioRelease();
+    return false;
+  }
+  return true;
+}
+function audioStop(user) {
+  audioIn.users.delete(user);
+  if (!audioIn.users.size && !audioIn.opening) audioRelease();
+}
+// the device was unplugged or taken away
+function audioLost() {
+  if (!audioIn.live) return;
+  if (mgr.rec) recStop('The audio input was disconnected.');
+  if (spec.on || spec.want) specStop('The audio input was disconnected.');
+  audioIn.users.clear();
+  audioRelease();
+}
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => { audioListDevices().then(() => { if ($('settings').classList.contains('open') && !learning) renderSettings(); }); });
+}
+
+// ----- spectrogram -----
+// Frequency runs up the side on a log scale (like hearing), time runs to the left. The strip underneath
+// follows the level of three bands: a sidechain shows up as one band dipping while another one (the kick) jumps.
+const SPEC = {
+  FFT:4096, WINDOW_S:4, REF_FLOOR:-35, REF_FALL:2, RANGE_DB:62, BAND_FLOOR:-45, BAND_SPAN:24, BAND_FALL:3, QUIET_DB:-78,
+  RANGES:{
+    full:{ lo:20, hi:16000, ticks:[[100, '100'], [1000, '1k'], [10000, '10k']], bands:[['Low', 20, 150], ['Mid', 150, 2000], ['High', 2000, 16000]] },
+    bass:{ lo:20, hi:500,   ticks:[[40, '40'], [100, '100'], [250, '250']],     bands:[['Sub', 20, 60],  ['Low', 60, 150],   ['Mid', 150, 500]] },
+  },
+  STOPS:[[0, [11, 14, 29]], [0.2, [34, 40, 120]], [0.42, [132, 38, 160]], [0.64, [255, 84, 120]], [0.84, [255, 176, 64]], [1, [255, 246, 220]]],
+  KEYS:['#38d6ff', '#ff5d8f', '#ffc24d'],
+};
+const spec = {
+  want:false, on:false, frozen:false, starting:false, raf:0, last:0, acc:0, cols:0,
+  W:0, H:0, PH:0, dpr:1, g:null, pg:null, lut:null, imgs:{}, fd:null, nb:0, i0:null, fr:null, tilt:null, bands:[], hist:[],
+  ref:SPEC.REF_FLOOR, bp:[-200, -200, -200], quiet:0,
+};
+function specLut() {
+  const lut = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let k = 1;
+    while (k < SPEC.STOPS.length - 1 && t > SPEC.STOPS[k][0]) k++;
+    const a = SPEC.STOPS[k - 1], b = SPEC.STOPS[k], u = (t - a[0]) / (b[0] - a[0]);
+    const c = [0, 1, 2].map(j => Math.round(a[1][j] + (b[1][j] - a[1][j]) * u));
+    lut[i] = ((255 << 24) | (c[2] << 16) | (c[1] << 8) | c[0]) >>> 0;       // R, G, B, A in memory order
+  }
+  return lut;
+}
+function specClear() {
+  if (!spec.g) return;
+  spec.g.fillStyle = '#070913'; spec.g.fillRect(0, 0, spec.W, spec.H);
+  if (spec.pg) spec.pg.clearRect(0, 0, spec.W, spec.PH);
+  spec.hist.forEach(h => h.fill(0));
+  spec.cols = 0; spec.acc = 0;
+}
+function specSize() {
+  const cv = $('specv'), pv = $('pump');
+  if (!cv || !pv || !cv.getContext) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(80, Math.round((cv.clientWidth || 300) * dpr));
+  const h = Math.max(40, Math.round((cv.clientHeight || 120) * dpr));
+  const ph = Math.max(30, Math.round((pv.clientHeight || 46) * dpr));
+  if (w === spec.W && h === spec.H && ph === spec.PH && spec.g) return;
+  spec.W = w; spec.H = h; spec.PH = ph; spec.dpr = dpr; spec.imgs = {};
+  cv.width = w; cv.height = h; pv.width = w; pv.height = ph;
+  spec.g = cv.getContext('2d'); spec.pg = pv.getContext('2d');
+  if (!spec.lut) spec.lut = specLut();
+  spec.hist = [0, 1, 2].map(() => new Float32Array(w));
+  specRows(); specClear();
+}
+// for every picture row: which two FFT bins to mix, and how much the high end is lifted (+3 dB per octave)
+function specRows() {
+  const R = SPEC.RANGES[state.spec.range], an = audioIn.analyser;
+  const rate = (audioIn.ctx && audioIn.ctx.sampleRate) || 48000, fft = an ? an.fftSize : SPEC.FFT;
+  const nb = fft / 2, binHz = rate / fft, H = spec.H;
+  spec.nb = nb; spec.fd = new Float32Array(nb);
+  spec.i0 = new Int32Array(H); spec.fr = new Float32Array(H); spec.tilt = new Float32Array(H);
+  for (let y = 0; y < H; y++) {
+    const t = H > 1 ? y / (H - 1) : 0, f = R.hi * Math.pow(R.lo / R.hi, t);
+    const pos = Math.min(nb - 1.001, Math.max(0, f / binHz));
+    spec.i0[y] = Math.floor(pos); spec.fr[y] = pos - spec.i0[y]; spec.tilt[y] = Math.log2(f / 1000) * 3;
+  }
+  spec.bands = R.bands.map(b => [Math.max(1, Math.min(nb - 2, Math.round(b[1] / binHz))), Math.max(2, Math.min(nb - 1, Math.round(b[2] / binHz)))]);
+}
+function specAxis() {
+  const R = SPEC.RANGES[state.spec.range], span = Math.log(R.hi / R.lo);
+  $('specax').innerHTML = R.ticks.map(t => '<div class="fq" style="top:' + ((1 - Math.log(t[0] / R.lo) / span) * 100).toFixed(1) + '%"><span>' + t[1] + '</span></div>').join('');
+  R.bands.forEach((b, i) => { $('pk' + i).textContent = b[0]; });
+  $('range-full').classList.toggle('on', state.spec.range === 'full');
+  $('range-bass').classList.toggle('on', state.spec.range === 'bass');
+}
+function specUi(msg) {
+  const live = spec.on;
+  $('spec').classList.toggle('live', live);
+  $('specfreeze').classList.toggle('on', spec.frozen);
+  $('specfreeze').setAttribute('aria-pressed', spec.frozen ? 'true' : 'false');
+  const m = $('specmsg'), l = $('speclisten');
+  l.disabled = spec.starting;
+  $('speclabel').textContent = spec.starting ? 'Opening...' : 'Listen';
+  if (msg) { m.textContent = msg; m.className = spec.starting ? '' : 'bad'; }
+  else if (!live) { m.textContent = spec.starting ? 'Allow the microphone if the browser asks.' : 'Shows the sound of the audio input. Nothing is played.'; m.className = ''; }
+  const h = $('spechint');
+  const text = spec.frozen ? 'Frozen - tap to continue' : (spec.quiet > 2 ? 'No sound on this input. Play something, or choose the input in Settings.' : '');
+  h.textContent = text; h.hidden = !text;
+}
+function specFrame(ts) {
+  spec.raf = 0;
+  if (!spec.on || spec.frozen || document.hidden || mgr.view !== 'pad') return;
+  spec.raf = requestAnimationFrame(specFrame);
+  const an = audioIn.analyser;
+  if (!an || !spec.g || !spec.fd) return;
+  if (!spec.last) spec.last = ts;
+  const dt = Math.min(250, Math.max(0, ts - spec.last)); spec.last = ts;
+  spec.acc += dt * spec.W / (SPEC.WINDOW_S * 1000);
+  const whole = Math.floor(spec.acc), n = Math.min(whole, 48);
+  if (n < 1) return;
+  spec.acc -= whole;
+  specDraw(n, dt / 1000);
+}
+// add n new picture columns made from the current spectrum
+function specDraw(n, dts) {
+  const an = audioIn.analyser, fd = spec.fd, nb = spec.nb, H = spec.H, W = spec.W;
+  an.getFloatFrequencyData(fd);
+  let mx = -200;
+  for (let i = 1; i < nb; i++) if (fd[i] > mx) mx = fd[i];
+  spec.ref = Math.max(SPEC.REF_FLOOR, spec.ref - SPEC.REF_FALL * dts, mx);           // slow auto gain: works for a quiet mic and a line signal
+  spec.quiet = mx < SPEC.QUIET_DB ? spec.quiet + dts : 0;
+  const lo = spec.ref - SPEC.RANGE_DB;
+  let img = spec.imgs[n];
+  if (!img) img = spec.imgs[n] = spec.g.createImageData(n, H);
+  const px = new Uint32Array(img.data.buffer), lut = spec.lut;
+  for (let y = 0; y < H; y++) {
+    const i = spec.i0[y], f = spec.fr[y];
+    let v = (fd[i] + (fd[i + 1] - fd[i]) * f + spec.tilt[y] - lo) / SPEC.RANGE_DB;
+    if (!(v > 0)) v = 0; else if (v > 1) v = 1;
+    const c = lut[(Math.pow(v, 1.25) * 255) | 0], o = y * n;
+    for (let x = 0; x < n; x++) px[o + x] = c;
+  }
+  spec.g.drawImage($('specv'), -n, 0);
+  spec.g.putImageData(img, W - n, 0);
+  // level of the three bands (total power), each against its own recent peak
+  for (let b = 0; b < 3; b++) {
+    let p = 0;
+    for (let k = spec.bands[b][0]; k <= spec.bands[b][1]; k++) p += Math.pow(10, fd[k] / 10);
+    const db = 10 * Math.log10(Math.max(p, 1e-12));
+    spec.bp[b] = Math.max(SPEC.BAND_FLOOR, spec.bp[b] - SPEC.BAND_FALL * dts, db);
+    let v = (db - (spec.bp[b] - SPEC.BAND_SPAN)) / SPEC.BAND_SPAN;
+    if (!(v > 0)) v = 0; else if (v > 1) v = 1;
+    const h = spec.hist[b];
+    h.copyWithin(0, n);
+    h.fill(v, W - n);
+  }
+  spec.cols += n;
+  pumpDraw();
+}
+function pumpDraw() {
+  const g = spec.pg, W = spec.W, PH = spec.PH;
+  if (!g) return;
+  const dpr = spec.dpr;
+  g.clearRect(0, 0, W, PH);
+  const sec = Math.round(W / SPEC.WINDOW_S);                                          // one hairline per second
+  g.fillStyle = '#ffffff14';
+  for (let x = 0; x < W; x++) { const idx = spec.cols - W + x; if (idx >= 0 && idx % sec === 0) g.fillRect(x, 0, 1, PH); }
+  const top = 16 * dpr, bot = PH - 4 * dpr;
+  for (const b of [2, 1, 0]) {                                                        // Low is drawn last = on top
+    const h = spec.hist[b];
+    g.beginPath();
+    for (let x = 0; x < W; x++) { const y = bot - h[x] * (bot - top); if (x) g.lineTo(x, y); else g.moveTo(x, y); }
+    g.strokeStyle = SPEC.KEYS[b]; g.lineWidth = (b === 0 ? 2.2 : 1.6) * dpr; g.lineJoin = 'round'; g.stroke();
+  }
+}
+function specKick() { if (!spec.raf && spec.on && !spec.frozen) { spec.last = 0; spec.raf = requestAnimationFrame(specFrame); } }
+async function specStart() {
+  if (spec.starting || spec.on) return;
+  spec.want = true; spec.starting = true; specUi();
+  const ok = await audioStart('spec');
+  spec.starting = false;
+  if (!ok) { if (audioIn.error) { spec.want = false; specUi(audioIn.error); } else specUi(); return; }
+  if (!spec.want) { audioStop('spec'); specUi(); return; }
+  spec.on = true; spec.frozen = false; spec.ref = SPEC.REF_FLOOR; spec.bp = [-200, -200, -200]; spec.quiet = 0;
+  specSize(); specRows(); specClear(); specAxis(); specUi();
+  specKick();
+}
+// pause = release the input but remember that the person wants to listen (used when the app is hidden)
+function specPause() {
+  if (!spec.on && !spec.starting) return;
+  spec.on = false; spec.starting = false;
+  if (spec.raf) { cancelAnimationFrame(spec.raf); spec.raf = 0; }
+  audioStop('spec'); specUi();
+}
+function specStop(msg) {
+  spec.want = false; spec.frozen = false;
+  specPause();
+  specUi(msg === undefined ? '' : msg);
+}
+function specFreeze() {
+  if (!spec.on) return;
+  spec.frozen = !spec.frozen;
+  if (!spec.frozen) specKick();
+  specUi();
+}
+function specSetRange(r) {
+  state.spec.range = r === 'bass' ? 'bass' : 'full'; save();
+  specRows(); specClear(); specAxis();
+  spec.ref = SPEC.REF_FLOOR; spec.bp = [-200, -200, -200];
+}
+// another input was chosen: the spectrogram reopens on it (a running recording keeps the old one)
+function audioDeviceChanged() { if (spec.on) { specPause(); specStart(); } }
+// the pad screen is shown again: pick the listening up where it was
+function specResume() { specSize(); if (spec.want && !spec.on && !spec.starting) specStart(); else specKick(); }
+$('speclisten').onclick = specStart;
+$('specstop').onclick = () => specStop();
+$('specfreeze').onclick = specFreeze;
+$('specv').addEventListener('click', specFreeze);
+$('speccontrols').addEventListener('click', e => { const b = e.target.closest('[data-range]'); if (b) specSetRange(b.dataset.range); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (mgr.rec) recStop('The app was hidden, so the recording stopped.'); specPause(); }
+  else if (mgr.view === 'pad') specResume();
+});
+if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (mgr.view === 'pad') { specSize(); if (!spec.on) specClear(); } }).observe($('specwrap'));
+else window.addEventListener('resize', () => { if (mgr.view === 'pad') specSize(); });
+
+// =====================================================================
+// PART 3e: Manager (record, trim, samples, backup)
+// =====================================================================
+const mgr = {
+  view: 'pad', tab: 'record',
+  acc: null, link: null, info: null, supported: false,
+  lists: { samples: null, projects: null, sounds: null },           // slots read from the device
+  clip: null, orig: null, undo: [], sel: { a: 0, b: 0 }, drag: null, ver: 0, peaks: null,
+  name: 'REC', slot: 1,
+  rec: null, recWait: false, playing: null, ac: null,
+  restore: null, restoreSlot: 1,
+  busy: null, msg: '',
+};
+
+function saveFile(name, bytes, type) {
+  try {
+    const url = URL.createObjectURL(new Blob([bytes], { type: type || 'application/octet-stream' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+  } catch (e) { mgr.msg = 'Could not save the file: ' + e.message; }
+}
+
+function showView(v) {
+  mgr.view = v;
+  $('app').hidden = v !== 'pad';
+  $('mgr').hidden = v !== 'mgr';
+  $('tab-pad').classList.toggle('on', v === 'pad');
+  $('tab-mgr').classList.toggle('on', v === 'mgr');
+  if (v === 'mgr') { specPause(); renderMgr(); }
+  else { stopPlay(); if (mgr.rec) recStop(); specResume(); }
+}
+
+// a long job with a progress bar on top of everything
+async function withBusy(text, work, cancelable) {
+  mgr.busy = { cancelled: false };
+  $('mprogtext').textContent = text;
+  $('mprogbar').style.width = '0%';
+  $('mprogcancel').hidden = !cancelable;
+  $('mprog').classList.add('open');
+  try {
+    return await work(p => { $('mprogbar').style.width = Math.round(Math.min(1, Math.max(0, p)) * 100) + '%'; }, () => mgr.busy.cancelled);
+  } catch (e) {
+    mgr.msg = 'Error: ' + (e && e.message ? e.message : e);
+    return undefined;
+  } finally {
+    mgr.busy = null;
+    $('mprog').classList.remove('open');
+    renderMgr();
+  }
+}
+
+// ----- connection -----
+// Elektron devices can show up as more than one MIDI port: find the matching input for an output
+const portMate = (out, ins, outs) => {
+  const re = /elektron|syntakt/i, n = out.name;
+  const same = ins.find(i => i.name === n) || ins.find(i => i.name === n.replace(/midiout/i, 'MIDIIN')) || ins.find(i => i.name === n.replace(/\bout\b/i, 'in'));
+  if (same) return same;
+  const eIns = ins.filter(i => re.test(i.name)), eOuts = outs.filter(o => re.test(o.name));
+  return eIns[eOuts.indexOf(out)] || eIns[0] || null;
+};
+const connectPairs = acc => {
+  const outs = [...acc.outputs.values()], ins = [...acc.inputs.values()], re = /elektron|syntakt/i, pairs = [];
+  const add = o => { const i = portMate(o, ins, outs); if (o && i && !pairs.some(p => p.out === o)) pairs.push({ out: o, inp: i }); };
+  outs.filter(o => midiOut && o.name === midiOut.name).forEach(add);      // the port the pad uses first
+  outs.filter(o => re.test(o.name)).forEach(add);
+  return pairs;
+};
+// wait for a promise, but give up after some time or when the user taps Cancel
+function racePoll(promise, ms, cancelled) {
+  return new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const iv = setInterval(() => {
+      if (cancelled()) { clearInterval(iv); reject(new Error('cancelled')); }
+      else if (Date.now() - t0 > ms) { clearInterval(iv); reject(new Error('timeout')); }
+    }, 50);
+    promise.then(v => { clearInterval(iv); resolve(v); }, e => { clearInterval(iv); reject(e); });
+  });
+}
+async function mgrConnect() {
+  if (!navigator.requestMIDIAccess) { mgr.msg = 'This browser has no MIDI support - please use Chrome'; renderMgr(); return; }
+  mgr.msg = '';
+  await withBusy('Connecting to the device...', async (progress, cancelled) => {
+    if (mgr.link) { mgr.link.close(); mgr.link = null; }
+    mgr.info = null; mgr.supported = false;
+    if (!mgr.acc) {
+      try { mgr.acc = await racePoll(navigator.requestMIDIAccess({ sysex: true }), ELK.PERMISSION_MS, cancelled); }
+      catch (e) {
+        if (e && e.message === 'cancelled') { mgr.msg = 'Connecting was cancelled.'; return; }
+        throw new Error(e && e.message === 'timeout'
+          ? 'Chrome did not answer the MIDI permission question. Tap the lock icon next to the address, set "MIDI devices" to Allow, reload the page and try again.'
+          : 'MIDI access with "system exclusive" was not allowed. Tap the lock icon next to the address, set "MIDI devices" to Allow, reload the page and try again.');
+      }
+    }
+    const pairs = connectPairs(mgr.acc);
+    if (!pairs.length) throw new Error('No Elektron device found. Connect it with the USB cable and try again.');
+    const tried = [];
+    for (const p of pairs) {
+      if (cancelled()) { mgr.msg = 'Connecting was cancelled.'; return; }
+      const link = new ElkLink(p.out, p.inp);
+      await link.ready();
+      try {
+        const info = await link.handshake(2);
+        mgr.link = link; mgr.info = info; mgr.supported = info.id === ELK.SYNTAKT_ID; mgr.port = p.out.name;
+        break;
+      } catch (e) {
+        tried.push('"' + p.out.name + '" ' + (link.frames ? 'sent other data (' + link.frames + ' messages)' : 'is silent'));
+        link.close();
+      }
+    }
+    if (!mgr.link) throw new Error('The device does not answer. Tried ' + tried.join(', ') + '. Close other programs that use it (Elektron Transfer, a DAW, other browser tabs of this app), unplug the USB cable, plug it in again and retry.');
+    const info = mgr.info;
+    if (!mgr.supported) { mgr.msg = 'Connected to "' + (info.name || 'an Elektron device') + '". File transfer is only built for the Syntakt so far.'; return; }
+    try { mgr.lists.samples = await mgr.link.list('samples'); } catch (e) { mgr.msg = 'Connected, but the sample list could not be read: ' + e.message; }
+  }, true);
+}
+const needDevice = () => {
+  if (!mgr.link) { mgr.msg = 'Connect to the Syntakt first (button at the top).'; renderMgr(); return false; }
+  if (!mgr.supported) { mgr.msg = 'File transfer works with the Syntakt only.'; renderMgr(); return false; }
+  return true;
+};
+async function mgrRefresh(kind) {
+  if (!needDevice()) return;
+  await withBusy('Reading the list...', async () => { mgr.lists[kind] = await mgr.link.list(kind); });
+}
+// read the list again right before something is overwritten, so the warning is about what is on the device now
+const freshList = (kind, text) => withBusy(text, async () => { mgr.lists[kind] = await mgr.link.list(kind); return true; });
+
+// ----- recording and loading audio -----
+function setClip(f32, name) {
+  mgr.clip = { f32, v: ++mgr.ver }; mgr.orig = f32; mgr.undo = []; mgr.peaks = null;
+  mgr.sel = { a: 0, b: Math.min(f32.length, SMP_MAX) };
+  mgr.name = slotName(name) || 'REC';
+  mgr.tab = 'record';
+  renderMgr();
+}
+// A recording is made from the shared audio input (see "Audio input and spectrogram"). The worklet hands the
+// signal over in small blocks; every channel is mixed to mono, so a device that only uses its right channel works too.
+const REC_WORKLET = 'class R extends AudioWorkletProcessor{process(i){const c=i[0];if(c&&c.length){const n=c[0].length,o=new Float32Array(n);for(let k=0;k<c.length;k++){const d=c[k];for(let j=0;j<n;j++)o[j]+=d[j]}if(c.length>1)for(let j=0;j<n;j++)o[j]/=c.length;this.port.postMessage(o,[o.buffer])}return true}}registerProcessor("xy-rec",R)';
+function recUi(r) {
+  const t = $('mrecinfo'), m = $('mmeter'), b = $('recbtn');
+  const lvl = Math.min(1, Math.sqrt(r.level));
+  if (t) t.textContent = 'Recording ' + (r.frames / r.rate).toFixed(1) + ' / ' + ELK.MAX_SAMPLE_S + '.0 s';
+  if (m) m.style.width = Math.round(lvl * 100) + '%';
+  if (b && b.style) b.style.setProperty('--lvl', lvl.toFixed(2));
+}
+// a node that gives us the incoming signal block by block (mono)
+async function recNode(ctx, onBlock) {
+  if (ctx.audioWorklet && typeof AudioWorkletNode === 'function') {
+    try {
+      if (!audioIn.worklet) {
+        const url = URL.createObjectURL(new Blob([REC_WORKLET], { type:'application/javascript' }));
+        audioIn.worklet = ctx.audioWorklet.addModule(url).then(() => URL.revokeObjectURL(url));
+      }
+      let timer;
+      try { await Promise.race([audioIn.worklet, new Promise((_, no) => { timer = setTimeout(() => no(new Error('timeout')), 3000); })]); }
+      finally { clearTimeout(timer); }
+      const node = new AudioWorkletNode(ctx, 'xy-rec', { numberOfInputs:1, numberOfOutputs:1, outputChannelCount:[1] });
+      node.port.onmessage = e => onBlock(e.data);
+      return node;
+    } catch (e) { audioIn.worklet = null; }
+  }
+  const node = ctx.createScriptProcessor(4096, 2, 1);               // older browsers
+  node.onaudioprocess = e => {
+    const b = e.inputBuffer, n = b.length, ch = b.numberOfChannels, o = new Float32Array(n);
+    for (let c = 0; c < ch; c++) { const d = b.getChannelData(c); for (let j = 0; j < n; j++) o[j] += d[j]; }
+    if (ch > 1) for (let j = 0; j < n; j++) o[j] /= ch;
+    onBlock(o);
+  };
+  return node;
+}
+async function recStart() {
+  if (mgr.rec || mgr.recWait) return;
+  mgr.msg = '';
+  stopPlay();
+  specPause();                                                       // the spectrogram lets go of the input while we record
+  mgr.recWait = true; renderMgr();
+  let ok = false;
+  try { ok = await audioStart('rec'); } finally { mgr.recWait = false; }
+  if (!ok) { mgr.msg = audioIn.error || 'The audio input did not start.'; renderMgr(); return; }
+  try {
+    const ctx = audioIn.ctx;
+    const r = { chunks:[], frames:0, peak:0, level:0, rate:ctx.sampleRate, max:Math.ceil(ctx.sampleRate * ELK.MAX_SAMPLE_S), node:null, mute:null, done:false, watch:0 };
+    const onBlock = c => {
+      if (r.done) return;
+      const room = r.max - r.frames, take = c.length <= room ? c : c.subarray(0, room);
+      r.chunks.push(Float32Array.from(take)); r.frames += take.length;
+      let pk = 0;
+      for (let i = 0; i < take.length; i++) { const v = Math.abs(take[i]); if (v > pk) pk = v; }
+      if (pk > r.peak) r.peak = pk;
+      r.level = Math.max(pk, r.level * 0.8);
+      recUi(r);
+      if (r.frames >= r.max) recStop();
+    };
+    r.mute = ctx.createGain();
+    r.mute.gain.value = 0; r.mute.connect(ctx.destination);
+    r.node = await recNode(ctx, onBlock);
+    if (!audioIn.src || audioIn.ctx !== ctx) throw new Error('the input was closed');
+    audioIn.src.connect(r.node); r.node.connect(r.mute);
+    mgr.rec = r;
+    r.watch = setTimeout(() => {                                     // the input is open but gives no data
+      if (mgr.rec === r && r.frames === 0) recStop('No sound data arrived from the audio input. Unplug and plug in the audio device again, or choose another input in Settings.');
+    }, 2500);
+    renderMgr();
+  } catch (e) {
+    audioStop('rec');
+    mgr.msg = 'Recording did not start: ' + (e && e.message ? e.message : e); renderMgr();
+  }
+}
+async function recStop(reason) {
+  const r = mgr.rec;
+  if (!r || r.done) return;
+  r.done = true; clearTimeout(r.watch);
+  try { if (audioIn.src) audioIn.src.disconnect(r.node); } catch (e) {}
+  try { r.node.disconnect(); r.mute.disconnect(); } catch (e) {}
+  if (r.node.port) r.node.port.onmessage = null;
+  if (r.node.onaudioprocess) r.node.onaudioprocess = null;
+  audioStop('rec');
+  mgr.rec = null;
+  const f = new Float32Array(r.frames);
+  let o = 0;
+  for (const c of r.chunks) { f.set(c, o); o += c.length; }
+  if (f.length < 480) { mgr.msg = typeof reason === 'string' ? reason : 'Nothing was recorded. Check that the audio input is playing something.'; renderMgr(); return; }
+  mgr.msg = typeof reason === 'string' ? reason : (r.peak < 0.002 ? 'The recording is silent. Check the audio input (Settings > Audio input) and try again.' : '');
+  setClip(await resampleTo48k(f, r.rate), 'REC');
+}
+async function importFile(file) {
+  if (!file) return;
+  mgr.msg = '';
+  try {
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const ab = await new OAC(1, 1, SMP_RATE).decodeAudioData(await file.arrayBuffer());   // the browser converts it to 48 kHz
+    const n = ab.length, mono = new Float32Array(n);
+    for (let c = 0; c < ab.numberOfChannels; c++) { const d = ab.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ab.numberOfChannels; }
+    setClip(mono, String(file.name || 'FILE').replace(/\.[^.]*$/, ''));
+  } catch (e) { mgr.msg = 'This file cannot be read. Try a WAV, MP3 or M4A file.'; renderMgr(); }
+}
+
+// ----- editor: waveform, handles, preview, trim -----
+const selPart = () => mgr.clip.f32.subarray(mgr.sel.a, mgr.sel.b);
+function updateLabels() {
+  const el = $('mwavelabel'), n = mgr.sel.b - mgr.sel.a;
+  if (el && mgr.clip) el.textContent = 'Start ' + secText(mgr.sel.a) + ' s  ·  End ' + secText(mgr.sel.b) + ' s  ·  Length ' + secText(n) + ' s' + (n >= SMP_MAX ? ' (max)' : '');
+}
+function drawWave() {
+  const cv = $('wave');
+  if (!cv || !cv.getContext || !mgr.clip) return;
+  const dpr = window.devicePixelRatio || 1, w = Math.max(100, cv.clientWidth || 300), h = cv.clientHeight || 130;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext('2d'), n = mgr.clip.f32.length, cols = Math.floor(w);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  if (!mgr.peaks || mgr.peaks.v !== mgr.clip.v || mgr.peaks.cols !== cols) mgr.peaks = { v: mgr.clip.v, cols, data: peaksOf(mgr.clip.f32, cols) };
+  g.fillStyle = '#6ec6ff';
+  for (let c = 0; c < cols; c++) {
+    const y1 = h / 2 - mgr.peaks.data[c * 2 + 1] * h * 0.47, y2 = h / 2 - mgr.peaks.data[c * 2] * h * 0.47;
+    g.fillRect(c, y1, 1, Math.max(1, y2 - y1));
+  }
+  const xa = mgr.sel.a / n * w, xb = mgr.sel.b / n * w;
+  g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(0, 0, xa, h); g.fillRect(xb, 0, w - xb, h);
+  g.fillStyle = '#e8a200';
+  g.fillRect(xa - 1.5, 0, 3, h); g.fillRect(xb - 1.5, 0, 3, h);
+  g.fillRect(xa - 1.5, 0, 14, 16); g.fillRect(xb - 12.5, h - 16, 14, 16);        // grips
+  if (mgr.playing) {
+    const pos = mgr.sel.a + (mgr.playing.ctx.currentTime - mgr.playing.t0) * SMP_RATE;
+    g.fillStyle = '#fff'; g.fillRect(pos / n * w - 1, 0, 2, h);
+  }
+}
+function waveTick() {
+  if (!mgr.playing) return;
+  drawWave();
+  requestAnimationFrame(waveTick);
+}
+function stopPlay() {
+  const p = mgr.playing;
+  mgr.playing = null;
+  if (p) { try { p.s.stop(); } catch (e) {} }
+  drawWave();
+}
+function playClip() {
+  if (!mgr.clip) return;
+  stopPlay();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!mgr.ac) { try { mgr.ac = new AC({ sampleRate: SMP_RATE }); } catch (e) { mgr.ac = new AC(); } }
+  const ctx = mgr.ac, seg = selPart(), rate = ctx.sampleRate;
+  const buf = ctx.createBuffer(1, seg.length, SMP_RATE);
+  buf.copyToChannel(seg, 0);
+  const s = ctx.createBufferSource();
+  s.buffer = buf; s.connect(ctx.destination);
+  if (ctx.resume) ctx.resume();
+  s.start();
+  mgr.playing = { s, ctx, t0: ctx.currentTime };
+  s.onended = () => { if (mgr.playing && mgr.playing.s === s) { mgr.playing = null; drawWave(); } };
+  waveTick();
+}
+function trimApply() {
+  if (!mgr.clip) return;
+  stopPlay();
+  const part = selPart();
+  if (part.length === mgr.clip.f32.length) return;
+  mgr.undo.push(mgr.clip.f32);
+  mgr.clip = { f32: part.slice(), v: ++mgr.ver };
+  mgr.sel = { a: 0, b: Math.min(part.length, SMP_MAX) };
+  renderMgr();
+}
+function trimUndo() {
+  if (!mgr.undo.length) return;
+  stopPlay();
+  mgr.clip = { f32: mgr.undo.pop(), v: ++mgr.ver };
+  mgr.sel = { a: 0, b: Math.min(mgr.clip.f32.length, SMP_MAX) };
+  renderMgr();
+}
+function trimReset() {
+  if (!mgr.orig) return;
+  stopPlay();
+  mgr.undo = [];
+  mgr.clip = { f32: mgr.orig, v: ++mgr.ver };
+  mgr.sel = { a: 0, b: Math.min(mgr.orig.length, SMP_MAX) };
+  renderMgr();
+}
+const waveFrac = e => { const r = $('wave').getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / (r.width || 1))); };
+function dragWave(e) {
+  if (!mgr.drag || !mgr.clip) return;
+  const n = mgr.clip.f32.length;
+  mgr.sel = moveHandle(mgr.sel, mgr.drag, waveFrac(e) * n, n);
+  updateLabels(); drawWave();
+}
+
+// ----- send, save, read, backup -----
+function sendablePcm() {
+  if (!mgr.clip) return null;
+  const pcm = f32ToI16(selPart());
+  if (pcm.length < 480) { mgr.msg = 'The sample is too short (less than 10 ms).'; renderMgr(); return null; }
+  if (pcm.length > SMP_MAX) { mgr.msg = 'The Syntakt keeps 5 seconds at most. Move the handles closer together.'; renderMgr(); return null; }
+  return pcm;
+}
+async function mgrSend() {
+  const pcm = sendablePcm();
+  if (!pcm || !needDevice()) return;
+  stopPlay();
+  const slot = mgr.slot, name = slotName(mgr.name) || 'REC';
+  if (!await freshList('samples', 'Checking slot ' + slot + '...')) return;
+  const old = mgr.lists.samples[slot - 1];
+  if (old && old.used && !confirm('Slot ' + slot + ' ("' + old.name + '") will be overwritten. Continue?')) return;
+  await withBusy('Sending to slot ' + slot + '...', async p => {
+    const f = elkBuildSample(slot, name, pcm);
+    await mgr.link.write('samples', slot, [f.body, f.footer], { progress: p });
+    mgr.lists.samples = await mgr.link.list('samples');
+    const now = mgr.lists.samples[slot - 1];
+    mgr.msg = now.used ? 'Sent to slot ' + slot + ' as "' + now.name + '".' : 'Sent, but the Syntakt does not list slot ' + slot + ' yet. Check the Samples tab.';
+    return true;
+  });
+}
+function mgrSaveWav() {
+  const pcm = sendablePcm();
+  if (!pcm) return;
+  saveFile(fileSafe(mgr.name) + '.wav', wavEncode(pcm, SMP_RATE), 'audio/wav');
+}
+async function readSample(id, progress, cancelled) {
+  const bytes = await mgr.link.read('samples', id, { progress, cancelled });
+  return bytes ? elkParseSample(bytes) : null;
+}
+async function mgrEdit(id) {
+  if (!needDevice()) return;
+  const s = await withBusy('Reading slot ' + id + '...', (p, c) => readSample(id, p, c), true);
+  if (!s) return;
+  mgr.slot = id;
+  setClip(i16ToF32(s.pcm), s.name);
+}
+async function mgrDownload(id) {
+  if (!needDevice()) return;
+  const s = await withBusy('Reading slot ' + id + '...', (p, c) => readSample(id, p, c), true);
+  if (s) saveFile(pad3(id) + '-' + fileSafe(s.name) + '.wav', wavEncode(s.pcm, SMP_RATE), 'audio/wav');
+}
+async function mgrClear(kind, id) {
+  if (!needDevice()) return;
+  const slot = mgr.lists[kind] && mgr.lists[kind][id - 1];
+  if (!confirm('Delete "' + (slot ? slot.name : id) + '" from slot ' + id + ' of the Syntakt? This cannot be undone.')) return;
+  await withBusy('Deleting...', async () => { await mgr.link.clear(kind, id); mgr.lists[kind] = await mgr.link.list(kind); });
+}
+async function mgrZipAll() {
+  if (!needDevice()) return;
+  const used = (mgr.lists.samples || []).filter(s => s.used);
+  if (!used.length) { mgr.msg = 'There are no samples to save.'; renderMgr(); return; }
+  const files = await withBusy('Reading all samples...', async (p, c) => {
+    const out = [];
+    for (let i = 0; i < used.length; i++) {
+      if (c()) return null;
+      const s = await readSample(used[i].id, f => p((i + f) / used.length), c);
+      if (!s) return null;
+      out.push({ name: pad3(used[i].id) + '-' + fileSafe(s.name) + '.wav', data: wavEncode(s.pcm, SMP_RATE) });
+    }
+    return out;
+  }, true);
+  if (files) saveFile('syntakt-samples.zip', zipStore(files), 'application/zip');
+}
+async function mgrBackup(kind, id) {
+  if (!needDevice()) return;
+  const item = mgr.lists[kind] && mgr.lists[kind][id - 1];
+  const data = await withBusy('Reading ' + (kind === 'projects' ? 'project' : 'sound') + ' ' + id + '...', (p, c) => mgr.link.read(kind, id, { progress: p, cancelled: c }), true);
+  if (!data) return;
+  const name = item && item.name ? item.name : 'slot ' + id;
+  saveFile('syntakt-' + (kind === 'projects' ? 'project' : 'sound') + '-' + pad3(id) + '-' + fileSafe(name) + '.xybackup', bkPack(kind, id, name, data));
+  mgr.msg = 'Saved "' + name + '" (' + Math.round(data.length / 1024) + ' KB).';
+  renderMgr();
+}
+async function readRestoreFile(file) {
+  if (!file) return;
+  mgr.restore = bkUnpack(new Uint8Array(await file.arrayBuffer()));
+  mgr.msg = mgr.restore ? '' : 'This is not a backup file made by this app.';
+  if (mgr.restore) mgr.restoreSlot = Math.min(mgr.restore.id || 1, ELK.SLOTS[mgr.restore.kind]);
+  renderMgr();
+}
+async function mgrRestoreGo() {
+  const r = mgr.restore;
+  if (!r || !needDevice()) return;
+  const slot = mgr.restoreSlot, what = r.kind === 'projects' ? 'project' : 'sound';
+  if (!await freshList(r.kind, 'Checking slot ' + slot + '...')) return;
+  const old = mgr.lists[r.kind][slot - 1];
+  if (!confirm((old && old.used ? 'The ' + what + ' "' + old.name + '" in slot ' + slot + ' will be overwritten. ' : 'The ' + what + ' will be written to the empty slot ' + slot + '. ') + 'Continue?')) return;
+  await withBusy('Writing ' + what + ' to slot ' + slot + '...', async p => {
+    await mgr.link.write(r.kind, slot, [r.payload], { progress: p });
+    mgr.lists[r.kind] = await mgr.link.list(r.kind);
+    mgr.msg = 'Restored "' + r.name + '" to slot ' + slot + '.';
+  });
+}
+
+// ----- the screens -----
+const slotOptions = (kind, sel) => range(ELK.SLOTS[kind]).map(i => {
+  const s = mgr.lists[kind] && mgr.lists[kind][i - 1];
+  return '<option value="' + i + '"' + (i === sel ? ' selected' : '') + '>' + pad3(i) + (s && s.used ? ' - ' + esc(s.name) : '') + '</option>';
+}).join('');
+function connHtml() {
+  const i = mgr.info;
+  if (!i) {
+    return '<div class="card"><b>Syntakt connection</b>' +
+      '<div class="hint">Files go over the same USB cable as the pad. Chrome will ask for access to "system exclusive" messages: please allow it.</div>' +
+      '<button class="btn big on" data-ma="connect">Connect</button></div>';
+  }
+  return '<div class="row conn"><span>Connected: <b>' + esc(i.name || 'Elektron device') + '</b>' + (i.version ? ' <i>OS ' + esc(i.version) + '</i>' : '') + (mgr.supported ? '' : ' (not supported yet)') + '</span>' +
+    '<span class="rbtns"><button class="btn" data-ma="connect">Reconnect</button></span></div>';
+}
+function recordHtml() {
+  const r = mgr.rec, c = mgr.clip, wait = mgr.recWait;
+  const devs = audioIn.devices;
+  const picker = devs.length > 1
+    ? '<label>Input<select data-mi="adev"><option value="">Default</option>' + devs.map(d => '<option value="' + esc(d.id) + '"' + (state.audioDevice === d.id ? ' selected' : '') + '>' + esc(d.label) + '</option>').join('') + '</select></label>' : '';
+  let h = '<div class="recbox"><button class="recbtn' + (r ? ' live' : '') + '" id="recbtn" data-ma="rec" aria-label="' + (r ? 'Stop' : 'Record') + '"' + (wait ? ' disabled' : '') + '><i></i></button>' +
+    '<div class="recmeta"><b id="mrecinfo">' + (r ? 'Recording...' : wait ? 'Opening the input...' : 'Ready') + '</b>' +
+    '<div class="meter"><i id="mmeter"></i></div>' +
+    '<div class="hint">' + (r ? 'Tap to stop. It stops by itself after 5 seconds.' : 'Tap, make a sound, tap again. 5 seconds at most. Uses the microphone, or the input chosen in Settings.') + '</div></div></div>' +
+    '<div class="seg"><button class="btn" data-ma="import">Open a sound file</button></div>' + picker +
+    '<input type="file" id="mfile" accept="audio/*,.wav" hidden>';
+  if (!c) return h;
+  return h + '<div class="card"><canvas id="wave"></canvas><div class="hint" id="mwavelabel"></div>' +
+    '<div class="seg"><button class="btn" data-ma="play">Play</button><button class="btn" data-ma="trim">Trim</button>' +
+    '<button class="btn" data-ma="undo"' + (mgr.undo.length ? '' : ' disabled') + '>Undo</button><button class="btn" data-ma="reset">Reset</button></div>' +
+    '<div class="hint">Drag the two lines. Only the part between them is used. Trim cuts off the rest.</div>' +
+    '<div class="f"><label>Name<input type="text" id="mname" maxlength="16" value="' + esc(mgr.name) + '"></label>' +
+    '<label>Slot<select data-mi="slot">' + slotOptions('samples', mgr.slot) + '</select></label></div>' +
+    '<div class="seg"><button class="btn big on" data-ma="send">Send to Syntakt</button><button class="btn big" data-ma="wav">Save WAV</button></div></div>';
+}
+function samplesHtml() {
+  const l = mgr.lists.samples;
+  let h = '<div class="seg"><button class="btn" data-ma="refresh" data-kind="samples">Refresh</button><button class="btn" data-ma="zipall">Save all as ZIP</button></div>';
+  if (!l) return h + '<div class="hint">Connect to the Syntakt to see its samples.</div>';
+  const used = l.filter(s => s.used);
+  h += '<div class="hint">' + used.length + ' of ' + l.length + ' slots used. Edit loads a sample into the editor (trim it, send it back).</div>';
+  if (!used.length) return h + '<div class="hint">No samples on the Syntakt yet.</div>';
+  return h + used.map(s => '<div class="row"><span><b>' + pad3(s.id) + '</b> ' + esc(s.name) + '</span><span class="rbtns">' +
+    '<button class="btn" data-ma="edit" data-id="' + s.id + '">Edit</button><button class="btn" data-ma="dl" data-id="' + s.id + '">WAV</button>' +
+    '<button class="btn danger" data-ma="clear" data-kind="samples" data-id="' + s.id + '">Delete</button></span></div>').join('');
+}
+function backupHtml() {
+  const section = (kind, title) => {
+    const l = mgr.lists[kind], used = l ? l.filter(s => s.used) : [];
+    return '<h3>' + title + '</h3><div class="seg"><button class="btn" data-ma="refresh" data-kind="' + kind + '">' + (l ? 'Refresh' : 'Load list') + '</button></div>' +
+      (l ? (used.length ? used.map(s => '<div class="row"><span><b>' + pad3(s.id) + '</b> ' + esc(s.name) + '</span><span class="rbtns"><button class="btn" data-ma="backup" data-kind="' + kind + '" data-id="' + s.id + '">Save</button></span></div>').join('') : '<div class="hint">Nothing here.</div>') : '');
+  };
+  const r = mgr.restore;
+  const restore = '<h3>Restore from a file</h3><input type="file" id="mrestore" accept=".xybackup,application/octet-stream" hidden>' +
+    '<button class="btn" data-ma="pickrestore">Choose backup file</button>' +
+    (r ? '<div class="card"><div>' + (r.kind === 'projects' ? 'Project' : 'Sound') + ' "' + esc(r.name) + '" (saved from slot ' + r.id + ', ' + Math.round(r.payload.length / 1024) + ' KB)</div>' +
+      '<label>Write to slot<select data-mi="rslot">' + slotOptions(r.kind, mgr.restoreSlot) + '</select></label>' +
+      '<button class="btn big on" data-ma="restore">Restore to the Syntakt</button></div>' : '<div class="hint">Pick a file you saved with "Save" above.</div>');
+  return '<div class="hint">One file per project or sound. Restoring overwrites the slot you pick, so save that slot first.</div>' + section('projects', 'Projects') + section('sounds', 'Sounds') + restore;
+}
+function renderMgr() {
+  if (mgr.view !== 'mgr') return;
+  $('mconn').innerHTML = connHtml();
+  $('mtabs').innerHTML = [['record', 'Record'], ['samples', 'Samples'], ['backup', 'Backup']].map(([t, n]) =>
+    '<button class="btn' + (mgr.tab === t ? ' on' : '') + '" data-ma="tab" data-t="' + t + '">' + n + '</button>').join('');
+  $('mbody').innerHTML = '<div class="mmsg' + (mgr.msg && !/^(Sent to slot|Saved "|Restored ")/.test(mgr.msg) ? ' bad' : '') + '" id="mmsg">' + esc(mgr.msg) + '</div>' +
+    (mgr.tab === 'record' ? recordHtml() : mgr.tab === 'samples' ? samplesHtml() : backupHtml());
+  if (mgr.tab === 'record' && mgr.clip) { updateLabels(); drawWave(); }
+}
+
+$('tab-pad').onclick = () => showView('pad');
+$('tab-mgr').onclick = () => showView('mgr');
+$('mprogcancel').onclick = () => { if (mgr.busy) mgr.busy.cancelled = true; };
+$('mgr').addEventListener('click', e => {
+  const b = e.target.closest('[data-ma]');
+  if (!b) return;
+  const a = b.dataset.ma, d = b.dataset;
+  if (a === 'tab') { mgr.tab = d.t; mgr.msg = ''; stopPlay(); renderMgr(); }
+  else if (a === 'connect') mgrConnect();
+  else if (a === 'rec') (mgr.rec ? recStop() : recStart());
+  else if (a === 'import') { const f = $('mfile'); if (f && f.click) f.click(); }
+  else if (a === 'pickrestore') { const f = $('mrestore'); if (f && f.click) f.click(); }
+  else if (a === 'play') (mgr.playing ? stopPlay() : playClip());
+  else if (a === 'trim') trimApply();
+  else if (a === 'undo') trimUndo();
+  else if (a === 'reset') trimReset();
+  else if (a === 'send') mgrSend();
+  else if (a === 'wav') mgrSaveWav();
+  else if (a === 'refresh') mgrRefresh(d.kind);
+  else if (a === 'edit') mgrEdit(+d.id);
+  else if (a === 'dl') mgrDownload(+d.id);
+  else if (a === 'clear') mgrClear(d.kind, +d.id);
+  else if (a === 'zipall') mgrZipAll();
+  else if (a === 'backup') mgrBackup(d.kind, +d.id);
+  else if (a === 'restore') mgrRestoreGo();
+});
+$('mgr').addEventListener('change', e => {
+  const t = e.target, mi = t.dataset && t.dataset.mi;
+  if (t.id === 'mfile') importFile(t.files && t.files[0]);
+  else if (t.id === 'mrestore') readRestoreFile(t.files && t.files[0]);
+  else if (mi === 'slot') mgr.slot = clamp(t.value, 1, ELK.SLOTS.samples);
+  else if (mi === 'adev') { state.audioDevice = t.value; save(); audioDeviceChanged(); }
+  else if (mi === 'rslot') mgr.restoreSlot = clamp(t.value, 1, ELK.SLOTS[mgr.restore ? mgr.restore.kind : 'projects']);
+});
+$('mgr').addEventListener('input', e => { if (e.target.id === 'mname') mgr.name = e.target.value; });
+$('mgr').addEventListener('pointerdown', e => {
+  if (e.target.id !== 'wave' || !mgr.clip) return;
+  const n = mgr.clip.f32.length, x = waveFrac(e) * n;
+  mgr.drag = Math.abs(x - mgr.sel.a) <= Math.abs(x - mgr.sel.b) ? 'a' : 'b';
+  if (e.target.setPointerCapture) e.target.setPointerCapture(e.pointerId);
+  if (e.preventDefault) e.preventDefault();
+  dragWave(e);
+});
+$('mgr').addEventListener('pointermove', dragWave);
+$('mgr').addEventListener('pointerup', () => { mgr.drag = null; });
+$('mgr').addEventListener('pointercancel', () => { mgr.drag = null; });
+
+// ---------- start ----------
+renderPreset(); updateHold(); specAxis(); specUi();
+readout.textContent = idleText();
+initMidi();
+requestAnimationFrame(specSize);
+</script>
+<script>
+// offline support: the service worker keeps the app files on the phone
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  });
+}
+</script>
+</body>
+</html>

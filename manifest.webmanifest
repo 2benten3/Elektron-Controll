@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "XY MIDI Pad",
+  "short_name": "XY Pad",
+  "description": "XY touchpad MIDI controller with effects and a live spectrogram to watch sidechain pumping, plus a manager to record, trim and send samples.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0e1c",
+  "theme_color": "#0b0e1c",
+  "categories": ["music", "utilities"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
