@@ -20,7 +20,7 @@
 <meta name="theme-color" content="#0b0e1c">
 <meta name="description" content="XY touchpad MIDI controller with effects and a live spectrogram to watch sidechain pumping, plus a manager to record, trim and send samples">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <title>XY MIDI Pad</title>
 
 <!-- PART 1: CSS = looks -->
@@ -374,13 +374,23 @@ const SYNTAKT_FX = {
   type: { lp4:0, lp2:1, bp:2, hp:3, notch:4, dnotch:5, lpnotch:6, off:7 },
   lfoDepth: [[109, 61], [119, 63]],   // FX track LFO depth (+ fine part): an earlier version used the LFOs, they are switched off once
 };
+// Digitakt II, Digitone, Digitone II: no FX track with a filter. Instead every sound has MOD WHEEL (CC 1),
+// BREATH CONTROLLER (CC 2) and AFTERTOUCH with up to four targets each (SETUP menu of the device). Their depth is an
+// offset of your own setting (manuals: "The depth is an offset of the original track parameter value"), so 0 = your
+// sound exactly as it is. The pad sends them to every track channel. 'at' = channel aftertouch (no CC number).
+const MACRO_FX = { cc: { modwheel:1, breath:2, aftertouch:'at' }, macro:true, rest: { modwheel:0, breath:0, aftertouch:0 } };
+// Analog Rytm MKII: the 12 performance macros (PERFORMANCE mode). Their locks are modulation depths relative to the
+// track settings, pressure 0 = no change. CC numbers from the Rytm manual, appendix C.4; they go to the PERF CHANNEL.
+const PERF_CC = [35, 36, 37, 39, 40, 41, 42, 43, 44, 45, 46, 47];
+const PERF_FX = { cc: Object.fromEntries(PERF_CC.map((c, i) => ['p' + (i + 1), c])), perf:true,
+  rest: Object.fromEntries(PERF_CC.map((c, i) => ['p' + (i + 1), 0])) };
 const DEVICE_LIST = [
-  { key:'digitakt2', name:'Digitakt II', match:['digitakt ii', 'digitakt 2'], fxch:0 },
-  { key:'digitone2', name:'Digitone II', match:['digitone ii', 'digitone 2'], fxch:0 },
+  { key:'digitakt2', name:'Digitakt II', match:['digitakt ii', 'digitakt 2'], fxch:0, tracks:16, fx:MACRO_FX },
+  { key:'digitone2', name:'Digitone II', match:['digitone ii', 'digitone 2'], fxch:0, tracks:16, fx:MACRO_FX },
   { key:'syntakt',   name:'Syntakt', match:['syntakt'], fxch:13, fx:SYNTAKT_FX },
   { key:'digitakt',  name:'Digitakt', match:['digitakt'], fxch:0 },
-  { key:'digitone',  name:'Digitone / Digitone Keys', match:['digitone'], fxch:0 },
-  { key:'rytm',      name:'Analog Rytm MKII', match:['rytm'], fxch:0 },
+  { key:'digitone',  name:'Digitone / Digitone Keys', match:['digitone'], fxch:0, tracks:4, fx:MACRO_FX },
+  { key:'rytm',      name:'Analog Rytm MKII', match:['rytm'], fxch:0, fx:PERF_FX },
   { key:'four',      name:'Analog Four MKII', match:['analog four'], fxch:0 },
   { key:'samples',   name:'Model:Samples', match:['samples'], fxch:0 },
   { key:'cycles',    name:'Model:Cycles', match:['cycles'], fxch:0 },
@@ -392,12 +402,18 @@ function detectDevice(portName) {
   const hit = DEVICE_LIST.find(d => d.match.some(m => n.includes(m)));
   return hit ? hit.key : null;
 }
-const FILTER_NAME = { lp4:'Lowpass 24 dB', lp2:'Lowpass 12 dB', bp:'Bandpass', hp:'Highpass', notch:'Notch' };
+const FILTER_NAME = { lp4:'Lowpass 24 dB', lp2:'Lowpass 12 dB', bp:'Bandpass', hp:'Highpass', notch:'Notch', dnotch:'Double Notch' };
+const CTL_NAME = { cutoff:'Cutoff', reso:'Resonance', pan:'Pan', reverb:'Reverb', modwheel:'Mod wheel', breath:'Breath', aftertouch:'Aftertouch' };
+for (let i = 1; i <= 12; i++) CTL_NAME['p' + i] = 'Perf ' + i;
 // What every control goes back to when you let go: filter open (and OFF, see restoreAll), reverb send 0
 // (the reverb that is already playing rings out), pan in the middle.
 const REST = { cutoff:127, reso:0, reverb:0, pan:64 };
 
 // ---------- presets ----------
+// tempo-synced presets: left/right = rate (one cycle per 1/1 bar ... per 1/16 note), up/down = depth
+const LFO_RATES = [ { beats:4, label:'1/1' }, { beats:2, label:'1/2' }, { beats:1, label:'1/4' }, { beats:0.5, label:'1/8' }, { beats:0.25, label:'1/16' } ];
+const LFO_X = { label:'Rate', lo:'1/1', hi:'1/16', links:[] };
+const LFO_Y = { label:'Depth', lo:'0', hi:'max', links:[] };
 // filter = filter type while the finger is down (OFF again when you let go)
 // x / y = what the pad moves: links [control, from, to] (from = left / bottom, to = right / top)
 const PRESETS = [
@@ -435,10 +451,55 @@ const PRESETS = [
   { id:'build', group:'Build', name:'Build-up', color:'#ff2e63', kind:'build', filter:'hp',
     x:{ label:'Intensity', lo:'soft', hi:'full', links:[] },
     y:{ label:'Build', lo:'start', hi:'peak', links:[] } },
+
+  // DJ filter: left of the middle a lowpass, right of it a highpass, in the middle the filter is off.
+  { id:'dj', group:'Filter', name:'DJ Filter', color:'#5ce1e6', kind:'dj',
+    x:{ label:'Filter', lo:'lowpass', hi:'highpass', links:[] },
+    y:{ label:'Resonance', lo:'0', hi:'max', links:[] } },
+  { id:'dnotch', group:'Filter', name:'Double Notch', color:'#e8c547', filter:'dnotch',
+    x:{ label:'Frequency', lo:'low', hi:'high', links:[['cutoff', 30, 118]] },
+    y:{ label:'Resonance', lo:'0', hi:'max', links:[['reso', 0, 110]] } },
+
+  // Tempo-synced: the app moves the control itself, in time with the MIDI clock of the device (see "Tempo").
+  // lfo: ctl = control, shape, value = base + amp * depth * shape, fixed = values set while the finger is down.
+  { id:'cutoff-lfo', group:'Tempo-Synced', name:'Cutoff LFO', color:'#2ee0a8', kind:'lfo', filter:'lp2',
+    lfo:{ ctl:'cutoff', shape:'sine', base:72, amp:52, fixed:{ reso:45 } }, x:LFO_X, y:LFO_Y },
+  { id:'lp-gate', group:'Tempo-Synced', name:'Lowpass Gate', color:'#3aa0ff', kind:'lfo', filter:'lp4',
+    lfo:{ ctl:'cutoff', shape:'gate', base:127, amp:-95 }, x:LFO_X, y:LFO_Y },
+  { id:'pan-lfo', group:'Tempo-Synced', name:'Pan LFO', color:'#ff8fd0', kind:'lfo',
+    lfo:{ ctl:'pan', shape:'tri', base:64, amp:56 }, x:LFO_X, y:LFO_Y },
+  { id:'reverb-pulse', group:'Tempo-Synced', name:'Reverb Pulse', color:'#b86bff', kind:'lfo',
+    lfo:{ ctl:'reverb', shape:'pulse', base:0, amp:110 }, x:LFO_X, y:LFO_Y },
 ];
-const PRESET_BY_ID = Object.fromEntries(PRESETS.map(p => [p.id, p]));
-const preset = () => PRESET_BY_ID[state.preset];
+// Digitakt II, Digitone, Digitone II: the pad moves mod wheel, breath and aftertouch of all tracks.
+const macroAxis = (label, ctl) => ({ label, lo:'0', hi:'max', links:[[ctl, 0, 127]] });
+const MACRO_PRESETS = [
+  { id:'m-mw-br', group:'Macro', name:'Mod Wheel + Breath', color:'#38d6c8', x:macroAxis('Mod wheel', 'modwheel'), y:macroAxis('Breath', 'breath') },
+  { id:'m-mw-at', group:'Macro', name:'Mod Wheel + Aftertouch', color:'#3aa0ff', x:macroAxis('Mod wheel', 'modwheel'), y:macroAxis('Aftertouch', 'aftertouch') },
+  { id:'m-br-at', group:'Macro', name:'Breath + Aftertouch', color:'#ffc24d', x:macroAxis('Breath', 'breath'), y:macroAxis('Aftertouch', 'aftertouch') },
+  { id:'m-mw-lfo', group:'Tempo-Synced', name:'Mod Wheel LFO', color:'#2ee0a8', kind:'lfo', lfo:{ ctl:'modwheel', shape:'rise', base:0, amp:127 }, x:LFO_X, y:LFO_Y },
+  { id:'m-br-lfo', group:'Tempo-Synced', name:'Breath LFO', color:'#b86bff', kind:'lfo', lfo:{ ctl:'breath', shape:'rise', base:0, amp:127 }, x:LFO_X, y:LFO_Y },
+  { id:'m-build', group:'Build', name:'Build-up (Mod Wheel)', color:'#ff2e63', kind:'build', buildCtl:'modwheel',
+    x:{ label:'Intensity', lo:'soft', hi:'full', links:[] }, y:{ label:'Build', lo:'start', hi:'peak', links:[] } },
+];
+// Analog Rytm MKII: the pad plays the performance macros, two at a time.
+const PERF_PRESETS = [
+  ...[1, 3, 5, 7, 9, 11].map((n, i) => ({ id:'p-' + n, group:'Performance', name:'Performance ' + n + ' + ' + (n + 1),
+    color:['#38d6c8', '#3aa0ff', '#2ee0a8', '#ffc24d', '#b86bff', '#ff8fd0'][i],
+    x:macroAxis('Perf ' + n, 'p' + n), y:macroAxis('Perf ' + (n + 1), 'p' + (n + 1)) })),
+  { id:'p-lfo', group:'Tempo-Synced', name:'Performance 1 LFO', color:'#6f8bff', kind:'lfo', lfo:{ ctl:'p1', shape:'rise', base:0, amp:127 }, x:LFO_X, y:LFO_Y },
+  { id:'p-build', group:'Build', name:'Build-up (Performance 1)', color:'#ff2e63', kind:'build', buildCtl:'p1',
+    x:{ label:'Intensity', lo:'soft', hi:'full', links:[] }, y:{ label:'Build', lo:'start', hi:'peak', links:[] } },
+];
+DEV.syntakt.presets = PRESETS;
+for (const k of ['digitakt2', 'digitone2', 'digitone']) DEV[k].presets = MACRO_PRESETS;
+DEV.rytm.presets = PERF_PRESETS;
+const PRESET_BY_ID = Object.fromEntries([...PRESETS, ...MACRO_PRESETS, ...PERF_PRESETS].map(p => [p.id, p]));
+// the presets of the connected device (devices without a pad show the Syntakt list, but nothing is sent)
+const presetList = () => DEV[state.device].presets || PRESETS;
+const preset = () => presetList().find(p => p.id === state.preset) || presetList()[0];
 const isBuild = () => preset().kind === 'build';
+const isLfo = () => preset().kind === 'lfo';
 
 // ---------- save / load settings ----------
 const KEY = 'elektron-pad-v9';                                          // new number = older pad settings are not used any more
@@ -446,7 +507,7 @@ const OLD_KEYS = ['elektron-pad-v8', 'elektron-pad-v7', 'elektron-pad-v6', 'elek
 function defaults() {
   return {
     device:'syntakt', autoDevice:true, fxChannel:DEV.syntakt.fxch,
-    preset:'hp', hold:false, build:{ seconds:8 },
+    preset:'hp', hold:false, build:{ seconds:8 }, bpm:140,
     audioDevice:'', spec:{ range:'full' },
   };
 }
@@ -457,6 +518,7 @@ function sanitize(s) {
   if (!PRESET_BY_ID[s.preset]) s.preset = 'hp';
   s.hold = !!s.hold;
   s.build = { seconds: clamp(s.build && s.build.seconds, 2, 32) };
+  s.bpm = s.bpm == null ? 140 : clamp(s.bpm, 40, 300);
   s.audioDevice = typeof s.audioDevice === 'string' ? s.audioDevice.slice(0, 300) : '';
   s.spec = { range: s.spec && s.spec.range === 'bass' ? 'bass' : 'full' };
   return s;
@@ -468,7 +530,7 @@ function load() {
     for (const k of OLD_KEYS) if (!raw) { raw = localStorage.getItem(k); old = !!raw; }
     if (!raw) return d;
     const s = JSON.parse(raw);
-    for (const k of ['device', 'autoDevice', 'fxChannel', 'hold', 'audioDevice']) if (k in s) d[k] = s[k];
+    for (const k of ['device', 'autoDevice', 'fxChannel', 'hold', 'audioDevice', 'bpm']) if (k in s) d[k] = s[k];
     if (s.spec && typeof s.spec === 'object') d.spec = s.spec;
     if (s.build && typeof s.build === 'object') d.build = s.build;
     else if (s.drop && typeof s.drop === 'object') d.build = { seconds: s.drop.seconds };
@@ -486,14 +548,16 @@ let portId = null;
 // ---------- sending MIDI ----------
 function send(bytes) { if (midiOut) { try { midiOut.send(bytes); } catch (e) {} } }
 const fxDev = () => DEV[state.device].fx || null;
-const padReady = () => !!(midiOut && fxDev() && state.fxChannel > 0);
+const padReady = () => !!(midiOut && fxDev() && (fxDev().macro || state.fxChannel > 0));
+// where pad values go: the FX / perf channel, or (mod wheel devices) every track channel
+const padChannels = () => fxDev() && fxDev().macro ? range(DEV[state.device].tracks) : [state.fxChannel];
 // Only values that changed are sent. The memory is cleared at every new touch, so a touch always starts clean.
 const lastCc = new Map();
 function ccRaw(num, v, force) {
   v = clamp(v);
   if (!force && lastCc.get(num) === v) return;
   lastCc.set(num, v);
-  send([0xB0 + state.fxChannel - 1, num, v]);
+  for (const ch of padChannels()) send(num === 'at' ? [0xD0 + ch - 1, v] : [0xB0 + ch - 1, num, v]);
 }
 const ctl = (name, v, force) => ccRaw(fxDev().cc[name], v, force);
 // controls the current touch has changed, so exactly those go back when you let go
@@ -532,12 +596,13 @@ function sendValues(v) {
 function restoreAll() {
   if (!padReady()) { touchedCtl.clear(); return; }
   if (touchedCtl.has('type')) ctl('type', fxDev().type.off, true);
-  for (const name of touchedCtl) if (name in REST) ctl(name, REST[name], true);
+  const R = fxDev().rest || REST;
+  for (const name of touchedCtl) if (name in R) ctl(name, R[name], true);
   touchedCtl.clear();
 }
 // once per connection: switch off the FX track LFOs an earlier version of the app used
 function cleanUp() {
-  if (!padReady()) return;
+  if (!padReady() || !fxDev().lfoDepth) return;
   for (const [msb, lsb] of fxDev().lfoDepth) { ccRaw(msb, 64, true); ccRaw(lsb, 0, true); }
   lastCc.clear();
 }
@@ -581,18 +646,55 @@ function refreshPorts() {
     portId = (guess || outs[0] || {}).id || null;
   }
   midiOut = portId ? access.outputs.get(portId) : null;
+  for (const i of access.inputs.values()) listenIn(i);
   autoDetect();
   if (midiOut && midiOut !== before && !touched) cleanUp();
   setStatus(midiOut ? midiOut.name + ' connected' : 'No device - connect it via USB', !!midiOut);
   renderPreset();
   if ($('settings').classList.contains('open')) renderSettings();
 }
+// MIDI from the device: the clock gives the tempo for the tempo-synced presets (the device must send it:
+// on Elektron boxes Settings > MIDI Config > Sync > Clock Send). On the Rytm a performance knob move tells the perf channel.
+const clock = { ticks:0, last:0, interval:0, t0:performance.now() };
+const listenedIn = new WeakSet();
+function listenIn(input) {
+  if (listenedIn.has(input) || !input.addEventListener) return;
+  listenedIn.add(input);
+  input.addEventListener('midimessage', onMidiIn);
+  try { const r = input.open && input.open(); if (r && r.catch) r.catch(() => {}); } catch (e) {}
+}
+function onMidiIn(ev) {
+  const d = ev.data;
+  if (!d || !d.length) return;
+  const st = d[0], n = performance.now();
+  if (st === 0xF8) {                                   // clock: 24 ticks per beat
+    const dt = n - clock.last;
+    if (clock.last && dt > 2 && dt < 200) clock.interval = clock.interval ? clock.interval * 0.85 + dt * 0.15 : dt;
+    clock.last = n; clock.ticks++;
+    return;
+  }
+  if (st === 0xFA) { clock.ticks = 0; return; }        // start: the beat starts here
+  const P = fxDev();
+  if ((st & 0xF0) === 0xB0 && P && P.perf && !(state.fxChannel > 0) && PERF_CC.includes(d[1])) {
+    state.fxChannel = (st & 0x0F) + 1; save(); renderPreset();
+    if ($('settings').classList.contains('open')) renderSettings();
+  }
+}
+const clockAlive = () => clock.interval > 0 && performance.now() - clock.last < 400;
+// where we are in the music, in beats
+function beatsNow() {
+  const n = performance.now();
+  if (clockAlive()) return (clock.ticks + Math.min(1, (n - clock.last) / clock.interval)) / 24;
+  return (n - clock.t0) / 60000 * state.bpm;
+}
+const tempoNow = () => clockAlive() ? Math.round(60000 / (clock.interval * 24)) : state.bpm;
 function autoDetect() {
   if (!midiOut || !state.autoDevice) return;
   const k = detectDevice(midiOut.name);
   if (k && k !== state.device) applyDevice(k);
 }
 function applyDevice(key) {
+  if (touched) resetPad();
   state.device = key;
   state.fxChannel = DEV[key].fxch;
   save(); renderPreset();
@@ -600,15 +702,26 @@ function applyDevice(key) {
 
 // ---------- preset selection ----------
 const presetSel = $('preset');
-{
-  const groups = [...new Set(PRESETS.map(p => p.group))];
+let presetsShown = null;
+// fill the dropdown with the presets of the connected device
+function fillPresets() {
+  const list = presetList();
+  if (presetsShown === list) return;
+  presetsShown = list;
+  const groups = [...new Set(list.map(p => p.group))];
   presetSel.innerHTML = groups.map(g => '<optgroup label="' + esc(g) + '">' +
-    PRESETS.filter(p => p.group === g).map(p => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('') + '</optgroup>').join('');
+    list.filter(p => p.group === g).map(p => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('') + '</optgroup>').join('');
 }
 presetSel.addEventListener('change', () => setPreset(presetSel.value));
 function routeText() {
   const p = preset();
   if (!fxDev()) return 'Pad: ' + DEV[state.device].name + ' is not supported yet';
+  const ctls = p.lfo ? [p.lfo.ctl] : p.buildCtl ? [p.buildCtl] : [...new Set([p.x, p.y].flatMap(a => a.links.map(l => l[0])))];
+  const tag = p.kind === 'lfo' ? '   ·   tempo-synced' : '';
+  if (fxDev().macro) return 'Tracks 1-' + DEV[state.device].tracks + '   ·   ' + ctls.map(c => CTL_NAME[c]).join(' + ') + tag;
+  if (fxDev().perf) return 'Perf channel ' + (state.fxChannel || '?') + '   ·   ' + ctls.map(c => CTL_NAME[c]).join(' + ') + tag;
+  if (p.kind === 'dj') return 'FX track   ·   Lowpass | Highpass';
+  if (p.kind === 'lfo') return 'FX track   ·   ' + (p.filter ? FILTER_NAME[p.filter] + ' + ' : '') + CTL_NAME[p.lfo.ctl] + tag;
   const parts = [], uses = c => p.kind === 'build' ? c === 'reverb' : [p.x, p.y].some(a => a.links.some(l => l[0] === c));
   if (p.filter) parts.push(FILTER_NAME[p.filter]);
   if (uses('reverb')) parts.push('Reverb');
@@ -616,7 +729,9 @@ function routeText() {
   return 'FX track   ·   ' + parts.join(' + ');
 }
 function renderPreset() {
+  fillPresets();
   const p = preset();
+  if (state.preset !== p.id) state.preset = p.id;
   presetSel.value = p.id;
   $('app').style.setProperty('--c', p.color);
   $('xy').style.setProperty('--c', p.color);
@@ -627,10 +742,10 @@ function renderPreset() {
   if (!touched) readout.textContent = idleText();
 }
 function setPreset(id) {
-  if (!PRESET_BY_ID[id]) return;
+  if (!presetList().some(p => p.id === id)) return;
   if (id !== state.preset && touched) resetPad();
   state.preset = id;
-  save(); renderPreset(); wantBuild();
+  save(); renderPreset(); wantBuild(); wantLfo();
 }
 
 // ---------- touch pad ----------
@@ -648,8 +763,9 @@ const idleText = () => state.hold ? 'Hold is on: the effect stays on after you l
 
 function problem() {
   if (!midiOut) return 'No device connected - plug it in via USB';
-  if (!fxDev()) return 'The pad works with the Syntakt for now';
-  if (!(state.fxChannel > 0)) return 'FX channel missing: Settings';
+  if (!fxDev()) return 'The pad does not support this device yet';
+  if (fxDev().perf && !(state.fxChannel > 0)) return 'Perf channel missing: Settings';
+  if (!fxDev().macro && !(state.fxChannel > 0)) return 'FX channel missing: Settings';
   return '';
 }
 // "Cutoff 40%" for one axis
@@ -661,13 +777,56 @@ function apply(v) {
 function applyPos() {
   const p = preset();
   moveDot(base.x * 100, (1 - base.y) * 100);
+  if (p.kind === 'dj') { applyDj(); return; }
+  if (p.kind === 'lfo') { lfoTick(); wantLfo(); return; }
   const v = padValues(p, base.x, base.y);
   readout.textContent = problem() || (axisText(p.x, base.x) + '   ·   ' + axisText(p.y, base.y));
   apply(v);
 }
+// DJ filter: left = lowpass closing, middle = off, right = highpass opening. Cutoff is always sent before the
+// filter type, and between the two sides the filter passes through OFF, so it never jumps through a wrong setting.
+function djValues(x, y) {
+  const T = SYNTAKT_FX.type, reso = Math.round(80 * clamp01(y));
+  if (x < 0.45) return { cutoff: Math.round(30 + 97 * x / 0.45), reso, type: T.lp4 };
+  if (x > 0.55) return { cutoff: Math.round(18 + 67 * (x - 0.55) / 0.45), reso, type: T.hp };
+  return { cutoff: 127, reso: 0, type: T.off };
+}
+function applyDj() {
+  const x = base.x, v = djValues(x, base.y);
+  const side = x < 0.45 ? 'Lowpass ' + Math.round((0.45 - x) / 0.45 * 100) + '%' : x > 0.55 ? 'Highpass ' + Math.round((x - 0.55) / 0.45 * 100) + '%' : 'Off';
+  readout.textContent = problem() || (side + '   ·   Resonance ' + Math.round(base.y * 100) + '%');
+  apply(v);
+}
+// tempo-synced presets: value = base + amp * depth * shape(phase), phase from the MIDI clock (or the set tempo)
+const SHAPES = {
+  sine: ph => Math.sin(2 * Math.PI * ph),
+  tri: ph => 1 - 4 * Math.abs(ph - 0.5),
+  gate: ph => ph < 0.5 ? 0 : 1,
+  pulse: ph => Math.exp(-5 * ph),
+  rise: ph => 0.5 - 0.5 * Math.cos(2 * Math.PI * ph),
+};
+function lfoValues(p, x, y, beats) {
+  const r = LFO_RATES[Math.min(LFO_RATES.length - 1, Math.floor(clamp01(x) * LFO_RATES.length))];
+  const ph = ((beats / r.beats) % 1 + 1) % 1, L = p.lfo;
+  return Object.assign({}, L.fixed, { [L.ctl]: clamp(Math.round(L.base + L.amp * clamp01(y) * SHAPES[L.shape](ph))) });
+}
+let lfoTimer = null;
+function lfoTick() {
+  const p = preset();
+  if (p.kind !== 'lfo' || (!xy.classList.contains('down') && !touched)) return;
+  const r = LFO_RATES[Math.min(LFO_RATES.length - 1, Math.floor(clamp01(base.x) * LFO_RATES.length))];
+  readout.textContent = problem() || ('Rate ' + r.label + '   ·   Depth ' + Math.round(base.y * 100) + '%   ·   ' + tempoNow() + ' BPM' + (clockAlive() ? '' : ' (no clock)'));
+  apply(lfoValues(p, base.x, base.y, beatsNow()));
+}
+function wantLfo() {
+  const need = isLfo() && touched;
+  if (need && !lfoTimer) lfoTimer = setInterval(lfoTick, 20);
+  if (!need && lfoTimer) { clearInterval(lfoTimer); lfoTimer = null; }
+}
 // Build-up: while the finger is down it grows over time; left/right = how strong it gets
 function applyBuild() {
-  const v = buildValues(buildP, 0.35 + 0.65 * base.x);
+  const p = preset(), k = 0.35 + 0.65 * base.x;
+  const v = p.buildCtl ? { [p.buildCtl]: Math.round(127 * Math.min(1, buildP * k)) } : buildValues(buildP, k);
   moveDot(base.x * 100, (1 - buildP) * 100);
   readout.textContent = problem() || ('Build ' + Math.round(buildP * 100) + '%   ·   let go = drop');
   apply(v);
@@ -694,7 +853,7 @@ function resetPad() {
   base.x = 0.5; base.y = 0.5;
   moveDot(50, 50);
   readout.textContent = idleText();
-  wantBuild();
+  wantBuild(); wantLfo();
 }
 xy.addEventListener('pointerdown', e => {
   try { xy.setPointerCapture(e.pointerId); } catch (_) {}
@@ -743,12 +902,11 @@ function renderSettings() {
     '<div class="f"><label>Connected to<select data-g="out">' + outOpts + '</select></label>' +
     '<label>Device<select data-g="device">' + devOpts + '</select></label></div>' +
 
-    '<h3>Pad</h3>' +
-    '<p class="hint">The pad uses the filter, the reverb send and the pan of the FX track. While your finger is down the effect is on, when you let go it is off: filter OFF, reverb send 0 (the reverb rings out), pan in the middle.</p>' +
-    '<p class="hint">It never touches the overdrive, the volume, the delay, the reverb settings or your tracks. The effects work on the tracks that run through the FX block (on the Syntakt: FUNC + FX, lit = routed).</p>' +
-    '<div class="f"><label>FX channel<input type="number" data-g="fxch" min="0" max="16" value="' + state.fxChannel + '"></label>' +
-    '<label>Build-up time (seconds)<input type="number" data-g="buildsec" min="2" max="32" value="' + state.build.seconds + '"></label></div>' +
-    '<p class="hint">FX channel: on the Syntakt Settings > MIDI Config > Channels > FX CONTROL CH (13 is preset).</p>' +
+    '<h3>Pad</h3>' + padHelp() +
+    '<div class="f">' + (fxDev() && fxDev().macro ? '' : '<label>' + (fxDev() && fxDev().perf ? 'Perf channel' : 'FX channel') + '<input type="number" data-g="fxch" min="0" max="16" value="' + state.fxChannel + '"></label>') +
+    '<label>Build-up time (seconds)<input type="number" data-g="buildsec" min="2" max="32" value="' + state.build.seconds + '"></label>' +
+    '<label>Tempo without clock (BPM)<input type="number" data-g="bpm" min="40" max="300" value="' + state.bpm + '"></label></div>' +
+    '<p class="hint">Tempo-synced presets follow the MIDI clock of the device (on the device: Settings > MIDI Config > Sync > Clock Send). Without a clock they use the tempo above.</p>' +
 
     '<h3>Audio input</h3>' +
     '<p class="hint">The spectrogram and the recorder listen to this input. By default that is the microphone of the phone. If Android offers the Syntakt (or another USB audio device) as an input, choose it here to see its sound without a microphone. The list fills once you have tapped Listen or Record.</p>' +
@@ -762,6 +920,18 @@ function renderSettings() {
     'This app is not made or approved by Elektron. It is used at your own risk: back up your projects first.</div>';
 }
 
+// what the pad does on the connected device
+function padHelp() {
+  const d = DEV[state.device], P = d.fx;
+  if (!P) return '<p class="hint">The pad does not support the ' + esc(d.name) + ' yet. Supported: Syntakt, Analog Rytm MKII, Digitakt II, Digitone, Digitone II.</p>';
+  if (P.macro) return '<p class="hint">On the ' + esc(d.name) + ' the pad moves the mod wheel, breath controller and aftertouch of all tracks (channels 1-' + d.tracks + '). What they change is set per sound on the device: SETUP menu > MOD WHEEL, BREATH CONTROLLER, AFTERTOUCH, up to four parameters each with a depth.</p>' +
+    '<p class="hint">The depth is added to your own setting, so when you let go your sound is exactly as before. The device must receive CC: Settings > MIDI Config > Port Config > Receive CC/NRPN.</p>';
+  if (P.perf) return '<p class="hint">On the Analog Rytm the pad plays the performance macros (the 12 pads in PERFORMANCE mode). Set them up on the Rytm: switch to PERFORMANCE mode, hold a pad and turn the knobs of the parameters it should change. They change relative to your settings and go back when you let go.</p>' +
+    '<p class="hint">Perf channel: on the Rytm Settings > MIDI Config > Channels > PERF CHANNEL. Or turn a knob in PERFORMANCE mode once: the app finds the channel by itself.</p>';
+  return '<p class="hint">The pad uses the filter, the reverb send and the pan of the FX track. While your finger is down the effect is on, when you let go it is off: filter OFF, reverb send 0 (the reverb rings out), pan in the middle.</p>' +
+    '<p class="hint">It never touches the overdrive, the volume, the delay, the reverb settings or your tracks. The effects work on the tracks that run through the FX block (on the Syntakt: FUNC + FX, lit = routed).</p>' +
+    '<p class="hint">FX channel: on the Syntakt Settings > MIDI Config > Channels > FX CONTROL CH (13 is preset).</p>';
+}
 const sbody = $('sbody');
 sbody.addEventListener('change', e => {
   const t = e.target, g = t.dataset.g;
@@ -769,6 +939,7 @@ sbody.addEventListener('change', e => {
   if (g === 'device') { if (touched) resetPad(); if (t.value === 'auto') { state.autoDevice = true; save(); autoDetect(); } else { state.autoDevice = false; applyDevice(t.value); } renderSettings(); }
   if (g === 'fxch')   { if (touched) resetPad(); state.fxChannel = clamp(t.value, 0, 16); t.value = state.fxChannel; save(); renderPreset(); }
   if (g === 'buildsec') { state.build.seconds = clamp(t.value, 2, 32); t.value = state.build.seconds; save(); }
+  if (g === 'bpm')    { state.bpm = clamp(t.value, 40, 300); t.value = state.bpm; save(); }
   if (g === 'adev')   { state.audioDevice = t.value; save(); audioDeviceChanged(); }
 });
 sbody.addEventListener('click', e => {
